@@ -3,6 +3,7 @@ import copy
 import hmac
 import json
 import os
+import queue
 import re
 import secrets
 import shutil
@@ -86,11 +87,16 @@ def _check_stop_or_pause():
         time.sleep(0.2)
 
 RUN_STATE = {"running": False, "started_at": None}
-GOOGLE_LOGIN_STATE = {
+REMOTE_LOGIN_LOCK = threading.RLock()
+REMOTE_LOGIN_STOP = threading.Event()
+REMOTE_LOGIN_QUEUE = queue.Queue()
+REMOTE_LOGIN_STATE = {
     "active": False,
-    "mode": "",
-    "procs": [],
-    "novnc_port": int(os.environ.get("NOVNC_PORT", "6080")),
+    "url": "",
+    "error": "",
+    "frame_bytes": b"",
+    "width": 1024,
+    "height": 680,
 }
 JOB_STATE = {
     "running": False,
@@ -1670,297 +1676,193 @@ def api_chrome_restart():
     }), status_code
 
 
-def _stop_google_login_procs():
-    for proc in list(GOOGLE_LOGIN_STATE.get("procs") or []):
+def _remote_login_worker(start_url: str):
+    pw_ctx = None
+    login_page = None
+    try:
+        cdp_ok, cdp_msg = ensure_chrome_cdp_running(wait_seconds=3)
+        if not cdp_ok:
+            ok_l, msg_l, _ = launch_or_restart_chrome_cdp(force_restart=False)
+            if not ok_l:
+                with REMOTE_LOGIN_LOCK:
+                    REMOTE_LOGIN_STATE["error"] = msg_l
+                    REMOTE_LOGIN_STATE["active"] = False
+                return
+
+        pw_ctx = sync_playwright().start()
+        browser = pw_ctx.chromium.connect_over_cdp(CDP_URL, timeout=8000)
+        if not browser.contexts:
+            with REMOTE_LOGIN_LOCK:
+                REMOTE_LOGIN_STATE["error"] = "Chrome CDP tidak memiliki context aktif."
+                REMOTE_LOGIN_STATE["active"] = False
+            return
+
+        ctx = browser.contexts[0]
+        login_page = ctx.new_page()
         try:
-            proc.terminate()
-            proc.wait(timeout=2)
-        except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
-    GOOGLE_LOGIN_STATE["procs"] = []
-    if os.name != "nt":
-        for pat in ("x11vnc", "websockify"):
-            try:
-                subprocess.run(["pkill", "-f", pat], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
-            except Exception:
-                pass
-        try:
-            subprocess.run(["pkill", "-f", PROFILE_FOLDER], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
-            time.sleep(0.8)
+            login_page.set_viewport_size({"width": REMOTE_LOGIN_STATE["width"], "height": REMOTE_LOGIN_STATE["height"]})
         except Exception:
             pass
-    GOOGLE_LOGIN_STATE["active"] = False
-    GOOGLE_LOGIN_STATE["mode"] = ""
+        try:
+            login_page.bring_to_front()
+        except Exception:
+            pass
+
+        login_page.goto(start_url, wait_until="domcontentloaded", timeout=30000)
+
+        while not REMOTE_LOGIN_STOP.is_set() and not login_page.is_closed():
+            # Proses semua aksi mouse/keyboard dari antrean
+            while True:
+                try:
+                    act = REMOTE_LOGIN_QUEUE.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    atype = act.get("type")
+                    if atype == "click":
+                        x = float(act.get("x", 0))
+                        y = float(act.get("y", 0))
+                        login_page.mouse.click(x, y)
+                    elif atype == "text":
+                        val = str(act.get("value") or "")
+                        if val:
+                            login_page.keyboard.type(val, delay=15)
+                        if act.get("enter"):
+                            login_page.keyboard.press("Enter")
+                    elif atype == "key":
+                        k = str(act.get("key") or "")
+                        if k:
+                            login_page.keyboard.press(k)
+                    elif atype == "goto":
+                        u = str(act.get("url") or "").strip()
+                        if u and re.match(r"^https?://", u, re.I):
+                            login_page.goto(u, wait_until="domcontentloaded", timeout=25000)
+                    elif atype == "scroll":
+                        dy = float(act.get("dy", 250))
+                        login_page.mouse.wheel(0, dy)
+                except Exception:
+                    pass
+
+            # Tangkap frame JPEG terbaru untuk ditampilkan di modal dashboard
+            try:
+                jpg = login_page.screenshot(type="jpeg", quality=68)
+                cur_url = login_page.url or ""
+                with REMOTE_LOGIN_LOCK:
+                    REMOTE_LOGIN_STATE["frame_bytes"] = jpg
+                    REMOTE_LOGIN_STATE["url"] = cur_url
+                    REMOTE_LOGIN_STATE["error"] = ""
+            except Exception as se:
+                if login_page.is_closed():
+                    break
+                with REMOTE_LOGIN_LOCK:
+                    REMOTE_LOGIN_STATE["error"] = str(se)
+
+            time.sleep(0.35)
+    except Exception as e:
+        with REMOTE_LOGIN_LOCK:
+            REMOTE_LOGIN_STATE["error"] = f"Gagal membuka sesi login Google: {e}"
+    finally:
+        if login_page and not login_page.is_closed():
+            try:
+                login_page.close()
+            except Exception:
+                pass
+        if pw_ctx is not None:
+            try:
+                pw_ctx.stop()
+            except Exception:
+                pass
+        with REMOTE_LOGIN_LOCK:
+            REMOTE_LOGIN_STATE["active"] = False
+            REMOTE_LOGIN_STATE["frame_bytes"] = b""
 
 
 @app.route("/api/google-login/status", methods=["GET"])
 def api_google_login_status():
-    has_novnc = (
-        os.name != "nt"
-        and bool(shutil.which("Xvfb"))
-        and bool(shutil.which("x11vnc"))
-        and bool(shutil.which("websockify"))
-        and os.path.isdir("/usr/share/novnc")
-    )
-    return jsonify({
-        "ok": True,
-        "active": bool(GOOGLE_LOGIN_STATE["active"]),
-        "mode": GOOGLE_LOGIN_STATE["mode"],
-        "novnc_port": GOOGLE_LOGIN_STATE["novnc_port"],
-        "novnc_url": os.environ.get("NOVNC_URL", "").strip(),
-        "has_novnc_tools": has_novnc,
-        "is_linux": os.name != "nt",
-    })
+    with REMOTE_LOGIN_LOCK:
+        return jsonify({
+            "ok": True,
+            "active": bool(REMOTE_LOGIN_STATE["active"]),
+            "url": REMOTE_LOGIN_STATE["url"],
+            "error": REMOTE_LOGIN_STATE["error"],
+            "width": REMOTE_LOGIN_STATE["width"],
+            "height": REMOTE_LOGIN_STATE["height"],
+        })
 
 
-@app.route("/api/google-login/toggle", methods=["POST"])
-def api_google_login_toggle():
+@app.route("/api/google-login/start", methods=["POST"])
+def api_google_login_start():
     if not _is_admin():
-        return jsonify({"ok": False, "error": "Hanya Admin yang dapat mengubah mode login Google."}), 403
+        return jsonify({"ok": False, "error": "Hanya Admin yang dapat membuka Login Google."}), 403
     if RUN_STATE["running"]:
-        return jsonify({"ok": False, "error": "Tidak bisa mengaktifkan login Google saat eksekusi sedang berjalan."}), 409
+        return jsonify({"ok": False, "error": "Tidak bisa membuka Login Google saat eksekusi sedang berjalan."}), 409
 
     data = request.get_json(silent=True) or {}
-    enable = bool(data.get("enable"))
-    novnc_port = GOOGLE_LOGIN_STATE["novnc_port"]
+    start_url = (data.get("url") or "").strip() or "https://accounts.google.com/"
 
-    if not enable:
-        _stop_google_login_procs()
-        ok, msg, _ = launch_or_restart_chrome_cdp(force_restart=True)
-        return jsonify({
-            "ok": True,
-            "active": False,
-            "mode": "",
-            "cdp_active": is_cdp_reachable(),
-            "message": f"Mode Login Google dimatikan. {msg}",
-        })
-
-    # === ENABLE MANUAL GOOGLE LOGIN ===
-    chrome_exe = find_chrome_exe()
-    if not chrome_exe:
-        return jsonify({
-            "ok": False,
-            "error": "Chrome/Chromium tidak ditemukan. Di Linux/Armbian jalankan: sudo apt update && sudo apt install -y chromium",
-        }), 400
-
-    # Windows / macOS Desktop -> buka langsung tab login Google di Chrome dengan profil yang sama
-    if os.name == "nt" or (os.environ.get("DISPLAY") and not os.path.exists("/.dockerenv")):
-        try:
-            args = [
-                chrome_exe,
-                f"--remote-debugging-port={CDP_PORT}",
-                "--remote-allow-origins=*",
-                f"--user-data-dir={PROFILE_FOLDER}",
-                "--no-first-run",
-                "--no-default-browser-check",
-                "https://accounts.google.com/",
-            ]
-            popen_kwargs = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
-            if os.name == "nt":
-                popen_kwargs["creationflags"] = 0x00000008 | 0x00000200
-            else:
-                popen_kwargs["start_new_session"] = True
-            subprocess.Popen(args, **popen_kwargs)
-            GOOGLE_LOGIN_STATE["active"] = True
-            GOOGLE_LOGIN_STATE["mode"] = "desktop"
-            return jsonify({
-                "ok": True,
-                "active": True,
-                "mode": "desktop",
-                "message": "Halaman login Google dibuka di jendela Chrome. Silakan login lalu matikan toggle ini.",
-            })
-        except Exception as e:
-            return jsonify({"ok": False, "error": f"Gagal membuka Chrome: {e}"}), 500
-
-    # Linux Headless / Armbian / Docker -> jalankan Xvfb + Chromium + x11vnc + noVNC
-    missing = []
-    if not shutil.which("Xvfb"):
-        missing.append("xvfb")
-    if not shutil.which("x11vnc"):
-        missing.append("x11vnc")
-    if not shutil.which("websockify"):
-        missing.append("websockify")
-    if not os.path.isdir("/usr/share/novnc"):
-        missing.append("novnc")
-    if missing:
-        return jsonify({
-            "ok": False,
-            "error": f"Paket belum terinstall di Linux: {', '.join(missing)}. Jalankan: sudo apt update && sudo apt install -y xvfb x11vnc novnc websockify fluxbox",
-        }), 400
-
-    _stop_google_login_procs()
-
-    # Bersihkan lock profil Chrome sebelum buka headful
-    for lock_name in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
-        lp = os.path.join(PROFILE_FOLDER, lock_name)
-        if os.path.exists(lp) or os.path.islink(lp):
+    with REMOTE_LOGIN_LOCK:
+        if REMOTE_LOGIN_STATE["active"]:
+            return jsonify({"ok": True, "active": True, "message": "Layar Login Google sudah aktif."})
+        REMOTE_LOGIN_STOP.clear()
+        while not REMOTE_LOGIN_QUEUE.empty():
             try:
-                os.remove(lp)
-            except Exception:
-                pass
+                REMOTE_LOGIN_QUEUE.get_nowait()
+            except queue.Empty:
+                break
+        REMOTE_LOGIN_STATE["active"] = True
+        REMOTE_LOGIN_STATE["url"] = start_url
+        REMOTE_LOGIN_STATE["error"] = ""
+        REMOTE_LOGIN_STATE["frame_bytes"] = b""
 
-    procs = []
-    env_vnc = os.environ.copy()
-    env_vnc["DISPLAY"] = ":99"
-    vnc_log_path = os.path.join(BASE_DIR, "novnc_error.log")
+    t = threading.Thread(target=_remote_login_worker, args=(start_url,), daemon=True)
+    t.start()
+    return jsonify({"ok": True, "active": True, "message": "Layar Login Google live dibuka langsung di dashboard."})
 
-    try:
-        # 1. Pastikan Xvfb :99 benar-benar berjalan (hapus lock yatim jika perlu)
-        xvfb_running = (
-            subprocess.run(["pgrep", "-f", "Xvfb :99"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
-        )
-        if not xvfb_running:
-            for stale in ("/tmp/.X99-lock", "/tmp/.X11-unix/X99"):
-                if os.path.exists(stale):
-                    try:
-                        os.remove(stale)
-                    except Exception:
-                        pass
-            p_xvfb = subprocess.Popen(
-                ["Xvfb", ":99", "-screen", "0", "1280x720x24", "-nolisten", "tcp"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            procs.append(p_xvfb)
-            time.sleep(1.2)
 
-        # 2. Window manager ringan (opsional)
-        if shutil.which("fluxbox"):
-            p_wm = subprocess.Popen(
-                ["fluxbox"],
-                env=env_vnc,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            procs.append(p_wm)
-            time.sleep(0.5)
+@app.route("/api/google-login/frame", methods=["GET"])
+def api_google_login_frame():
+    with REMOTE_LOGIN_LOCK:
+        jpg = REMOTE_LOGIN_STATE["frame_bytes"]
+        cur_url = REMOTE_LOGIN_STATE["url"]
+    if not jpg:
+        return ("", 204)
+    return Response(
+        jpg,
+        mimetype="image/jpeg",
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            "X-Page-Url": cur_url,
+        },
+    )
 
-        # 3. Chromium headful di :99 dengan profil yang SAMA (chrome_real_session) + tetap aktifkan CDP port
-        p_chr = subprocess.Popen(
-            [
-                chrome_exe,
-                f"--remote-debugging-port={CDP_PORT}",
-                "--remote-allow-origins=*",
-                f"--user-data-dir={PROFILE_FOLDER}",
-                "--no-sandbox",
-                "--disable-dev-shm-usage",
-                "--disable-gpu",
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--disable-blink-features=AutomationControlled",
-                "--window-size=1280,720",
-                "--window-position=0,0",
-                "https://accounts.google.com/",
-            ],
-            env=env_vnc,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-        procs.append(p_chr)
-        time.sleep(1.5)
 
-        # 4. x11vnc (bind eksplisit IPv4 127.0.0.1:5900 + flag stabil untuk Xvfb Ubuntu 24.04/Armbian)
-        x11vnc_log_path = os.path.join(BASE_DIR, "x11vnc_error.log")
-        vnc_cmd = [
-            "x11vnc",
-            "-display", ":99",
-            "-forever",
-            "-shared",
-            "-listen", "127.0.0.1",
-            "-rfbport", "5900",
-            "-noxrecord",
-            "-noxfixes",
-            "-noxdamage",
-        ]
-        vnc_pass = os.environ.get("VNC_PASS", "").strip()
-        if vnc_pass:
-            subprocess.run(["x11vnc", "-storepasswd", vnc_pass, "/tmp/vncpass"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            vnc_cmd.extend(["-rfbauth", "/tmp/vncpass"])
-        else:
-            vnc_cmd.append("-nopass")
-        with open(x11vnc_log_path, "wb") as xlf:
-            p_vnc = subprocess.Popen(vnc_cmd, env=env_vnc, stdout=xlf, stderr=xlf, start_new_session=True)
-        procs.append(p_vnc)
+@app.route("/api/google-login/action", methods=["POST"])
+def api_google_login_action():
+    if not _is_admin():
+        return jsonify({"ok": False, "error": "Akses ditolak."}), 403
+    if not REMOTE_LOGIN_STATE["active"]:
+        return jsonify({"ok": False, "error": "Sesi login Google tidak aktif."}), 400
+    data = request.get_json(silent=True) or {}
+    REMOTE_LOGIN_QUEUE.put(data)
+    return jsonify({"ok": True})
 
-        # Verifikasi port 5900 (x11vnc) benar-benar listening sebelum mulai websockify
-        import socket
-        vnc_ready = False
-        for _ in range(12):
-            time.sleep(0.4)
-            try:
-                with socket.create_connection(("127.0.0.1", 5900), timeout=1.0):
-                    vnc_ready = True
-                    break
-            except Exception:
-                if p_vnc.poll() is not None:
-                    break
 
-        if not vnc_ready:
-            x_err = ""
-            try:
-                with open(x11vnc_log_path, "r", encoding="utf-8", errors="ignore") as f:
-                    x_err = " | " + f.read().strip()[-240:]
-            except Exception:
-                pass
-            GOOGLE_LOGIN_STATE["procs"] = procs
-            _stop_google_login_procs()
-            return jsonify({"ok": False, "error": f"x11vnc gagal aktif di port 5900{x_err}"}), 500
-
-        # 5. websockify + noVNC di 0.0.0.0:<novnc_port> -> 127.0.0.1:5900
-        with open(vnc_log_path, "wb") as lf:
-            p_ws = subprocess.Popen(
-                ["websockify", "--web", "/usr/share/novnc", f"0.0.0.0:{novnc_port}", "127.0.0.1:5900"],
-                stdout=lf,
-                stderr=lf,
-                start_new_session=True,
-            )
-        procs.append(p_ws)
-
-        # Verifikasi port noVNC benar-benar aktif (tunggu maks 5 detik)
-        novnc_ready = False
-        for _ in range(10):
-            time.sleep(0.5)
-            try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{novnc_port}/vnc.html", timeout=1.5) as r:
-                    if r.status == 200:
-                        novnc_ready = True
-                        break
-            except Exception:
-                continue
-
-        if not novnc_ready:
-            err_tail = ""
-            try:
-                with open(vnc_log_path, "r", encoding="utf-8", errors="ignore") as f:
-                    err_tail = " | " + f.read().strip()[-240:]
-            except Exception:
-                pass
-            GOOGLE_LOGIN_STATE["procs"] = procs
-            _stop_google_login_procs()
-            return jsonify({"ok": False, "error": f"noVNC gagal aktif di port {novnc_port}{err_tail}"}), 500
-
-        GOOGLE_LOGIN_STATE["procs"] = procs
-        GOOGLE_LOGIN_STATE["active"] = True
-        GOOGLE_LOGIN_STATE["mode"] = "novnc"
-
-        return jsonify({
-            "ok": True,
-            "active": True,
-            "mode": "novnc",
-            "novnc_port": novnc_port,
-            "novnc_url": os.environ.get("NOVNC_URL", "").strip(),
-            "message": f"Mode Login Google (noVNC) aktif di port {novnc_port}!",
-        })
-    except Exception as e:
-        GOOGLE_LOGIN_STATE["procs"] = procs
-        _stop_google_login_procs()
-        return jsonify({"ok": False, "error": f"Gagal memulai mode login Google (noVNC): {e}"}), 500
+@app.route("/api/google-login/stop", methods=["POST"])
+def api_google_login_stop():
+    if not _is_admin():
+        return jsonify({"ok": False, "error": "Akses ditolak."}), 403
+    REMOTE_LOGIN_STOP.set()
+    # Tunggu singkat agar tab login tertutup bersih
+    for _ in range(15):
+        if not REMOTE_LOGIN_STATE["active"]:
+            break
+        time.sleep(0.2)
+    return jsonify({
+        "ok": True,
+        "active": False,
+        "cdp_active": is_cdp_reachable(),
+        "message": "Sesi login Google ditutup. Cookie tersimpan dan Chrome CDP siap digunakan.",
+    })
 
 
 @app.route("/api/templates", methods=["GET"])

@@ -429,26 +429,12 @@
 
                   <div class="setting-row">
                     <div class="sr-info">
-                      <h4>Login Akun Google (Browser / noVNC)</h4>
-                      <p>Klik untuk langsung membuka halaman Login Google. Setelah selesai login, klik <b>Selesai Login</b> agar Chrome CDP aktif kembali.</p>
+                      <h4>Login Akun Google (Layar Live di Dashboard)</h4>
+                      <p>Klik untuk membuka layar login Google langsung di dalam dashboard (berfungsi lewat LAN maupun Cloudflare Tunnel tanpa port tambahan).</p>
                     </div>
-                    <button type="button" class="btn btn-primary btn-sm" id="btnGoogleLogin" onclick="handleGoogleLoginClick()">
+                    <button type="button" class="btn btn-primary btn-sm" id="btnGoogleLogin" onclick="openRemoteGoogleLogin()">
                       <i class="fab fa-google"></i> Login Google
                     </button>
-                  </div>
-
-                  <div id="googleLoginBox" style="display:none;margin-bottom:12px;padding:12px 14px;border-radius:14px;background:var(--primary-l);border:1px solid var(--border2);">
-                    <div id="googleLoginInfo" style="font-size:12.5px;color:var(--text);font-weight:600;margin-bottom:8px;">
-                      Mode Login Google sedang aktif.
-                    </div>
-                    <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                      <a id="btnOpenNoVnc" href="#" target="_blank" rel="noopener" class="btn btn-soft btn-sm" style="display:none;text-decoration:none;">
-                        <i class="fas fa-arrow-up-right-from-square"></i> Buka Layar Login (noVNC)
-                      </a>
-                      <button type="button" class="btn btn-green btn-sm" id="btnGoogleLoginDone" onclick="finishGoogleLogin()">
-                        <i class="fas fa-circle-check"></i> Selesai Login &amp; Aktifkan CDP
-                      </button>
-                    </div>
                   </div>
 
                   <div class="btn-row">
@@ -518,6 +504,41 @@
         <button type="button" class="btn btn-ghost btn-sm" onclick="closeModal('modalPrecheck')">Tutup</button>
         <button type="button" class="btn btn-green btn-sm" id="btnPrecheckRun" onclick="closeModal('modalPrecheck'); startExecution(null);">
           <i class="fas fa-play"></i> Jalankan Sekarang
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: LIVE REMOTE GOOGLE LOGIN (VIA CDP, NO PORT 6080 NEEDED) -->
+  <div class="modal" id="modalRemoteLogin">
+    <div class="modal-card wide">
+      <div class="modal-h">
+        <h3><i class="fab fa-google" style="color:var(--primary)"></i> Login Akun Google (Live Chrome CDP)</h3>
+        <button type="button" class="modal-x" onclick="closeRemoteGoogleLogin()">&times;</button>
+      </div>
+      <div class="modal-b">
+        <div style="font-size:12px;color:var(--muted);margin-bottom:8px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <span>Klik langsung pada kolom di gambar, lalu ketik email/password di kotak bawah &amp; tekan Enter.</span>
+          <span id="remoteLoginUrl" style="font-family:var(--font-mono);color:var(--primary);max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Memuat...</span>
+        </div>
+        <div style="position:relative;background:#0b141a;border-radius:14px;overflow:hidden;border:1px solid var(--border);min-height:280px;display:flex;align-items:center;justify-content:center;">
+          <img id="remoteLoginScreen" src="" alt="Layar Live Login Google" onclick="onRemoteScreenClick(event)" style="width:100%;height:auto;display:none;cursor:pointer;user-select:none;" />
+          <div id="remoteLoginLoading" style="color:#94a3b8;font-size:13px;padding:40px 16px;text-align:center;">
+            <i class="fas fa-spinner fa-spin" style="font-size:20px;margin-bottom:8px;display:block;color:var(--primary)"></i>
+            Menghubungkan ke Chrome CDP...
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;align-items:center;">
+          <input type="text" class="inp" id="remoteTextInput" placeholder="Ketik email atau password lalu tekan Enter..." style="flex:1;min-width:200px;" onkeydown="if(event.key==='Enter'){event.preventDefault();sendRemoteText(true);}" />
+          <button type="button" class="btn btn-primary btn-sm" onclick="sendRemoteText(true)"><i class="fas fa-paper-plane"></i> Kirim + Enter</button>
+          <button type="button" class="btn btn-ghost btn-sm" onclick="sendRemoteKey('Backspace')" title="Hapus 1 karakter"><i class="fas fa-delete-left"></i></button>
+          <button type="button" class="btn btn-ghost btn-sm" onclick="sendRemoteKey('Enter')" title="Tekan Enter">Enter</button>
+          <button type="button" class="btn btn-ghost btn-sm" onclick="sendRemoteScroll(300)" title="Scroll ke bawah"><i class="fas fa-arrow-down"></i></button>
+        </div>
+      </div>
+      <div class="modal-f">
+        <button type="button" class="btn btn-green btn-sm" onclick="closeRemoteGoogleLogin()">
+          <i class="fas fa-circle-check"></i> Selesai Login &amp; Tutup
         </button>
       </div>
     </div>
@@ -1498,139 +1519,124 @@
         document.getElementById("btnSaveSettings").disabled = !isAdmin;
         document.getElementById("btnGoogleLogin").disabled = !isAdmin;
         document.getElementById("userMgmtSection").style.display = isAdmin ? "block" : "none";
-        loadGoogleLoginStatus();
       } catch (e) {}
     }
 
-    let googleLoginActive = false;
+    let remoteLoginTimer = null;
+    let remoteLoginWidth = 1024;
+    let remoteLoginHeight = 680;
+    let remoteLoginOpen = false;
 
-    function buildNoVncUrl(port, customUrl) {
-      if (customUrl) return customUrl;
-      return `http://${window.location.hostname}:${port || 6080}/vnc.html?autoconnect=1&resize=scale`;
-    }
-
-    async function loadGoogleLoginStatus() {
-      try {
-        const res = await fetch("/api/google-login/status");
-        const data = await res.json();
-        if (!data.ok) return;
-        googleLoginActive = !!data.active;
-        const btn = document.getElementById("btnGoogleLogin");
-        const box = document.getElementById("googleLoginBox");
-        const info = document.getElementById("googleLoginInfo");
-        const link = document.getElementById("btnOpenNoVnc");
-
-        if (btn) {
-          if (googleLoginActive) {
-            btn.className = "btn btn-green btn-sm";
-            btn.innerHTML = `<i class="fas fa-circle-check"></i> Selesai Login`;
-          } else {
-            btn.className = "btn btn-primary btn-sm";
-            btn.innerHTML = `<i class="fab fa-google"></i> Login Google`;
-          }
-        }
-        if (box) box.style.display = googleLoginActive ? "block" : "none";
-
-        if (googleLoginActive && data.mode === "novnc") {
-          const port = data.novnc_port || 6080;
-          const customUrl = (data.novnc_url || "").trim();
-          const isHttpsWithoutCustom = window.location.protocol === "https:" && !customUrl;
-          const vncUrl = buildNoVncUrl(port, customUrl);
-          info.innerHTML = isHttpsWithoutCustom
-            ? `Layar Login Google (noVNC) aktif di port <b>${port}</b>.<br><span style="font-weight:400;color:var(--muted)">Buka via jaringan lokal <code>http://&lt;IP-SERVER&gt;:${port}/vnc.html</code> atau set <code>NOVNC_URL</code> di <code>.env</code> untuk akses lewat Cloudflare Tunnel.</span>`
-            : `Layar Login Google (noVNC) aktif! Selesaikan login di tab yang terbuka, lalu klik <b>Selesai Login</b>.`;
-          link.href = vncUrl;
-          link.style.display = isHttpsWithoutCustom ? "none" : "inline-flex";
-        } else if (googleLoginActive) {
-          info.textContent = "Halaman login Google sudah dibuka di jendela Chrome. Selesaikan login lalu klik Selesai Login.";
-          link.style.display = "none";
-        }
-      } catch (e) {}
-    }
-
-    async function handleGoogleLoginClick() {
-      if (googleLoginActive) {
-        return finishGoogleLogin();
-      }
+    async function openRemoteGoogleLogin() {
       const btn = document.getElementById("btnGoogleLogin");
       btn.disabled = true;
       btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i> Membuka...`;
-
-      // Siapkan tab lebih dulu agar tidak diblokir popup blocker (khusus HTTP/LAN atau saat NOVNC_URL diset)
-      let preWin = null;
-      if (window.location.protocol === "http:") {
-        preWin = window.open("about:blank", "_blank");
-      }
-
       try {
-        const res = await fetch("/api/google-login/toggle", {
+        const res = await fetch("/api/google-login/start", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ enable: true })
+          body: JSON.stringify({ url: "https://accounts.google.com/" })
         });
         const data = await res.json();
         if (!res.ok || !data.ok) {
-          if (preWin) preWin.close();
-          showPopup(data.error || "Gagal membuka mode login Google.", "err");
-          appendLog(`[LOGIN GOOGLE ERROR] ${data.error || "Gagal"}`, "log-err");
+          showPopup(data.error || "Gagal membuka layar Login Google.", "err");
           return;
         }
-        showPopup(data.message || "Mode Login Google aktif.", "ok");
-        appendLog(`[LOGIN GOOGLE] ${data.message}`, "log-info");
-
-        if (data.mode === "novnc") {
-          const customUrl = (data.novnc_url || "").trim();
-          const vncUrl = buildNoVncUrl(data.novnc_port || 6080, customUrl);
-          const canAutoOpen = customUrl || window.location.protocol === "http:";
-          if (canAutoOpen) {
-            if (preWin && !preWin.closed) {
-              preWin.location.href = vncUrl;
-            } else {
-              window.open(vncUrl, "_blank");
-            }
-          } else if (preWin) {
-            preWin.close();
-          }
-        } else if (preWin) {
-          preWin.close();
-        }
+        remoteLoginOpen = true;
+        document.getElementById("remoteLoginScreen").style.display = "none";
+        document.getElementById("remoteLoginLoading").style.display = "block";
+        document.getElementById("remoteLoginUrl").textContent = "accounts.google.com";
+        openModal("modalRemoteLogin");
+        pollRemoteLoginFrame();
       } catch (e) {
-        if (preWin) preWin.close();
         showPopup("Gagal menghubungi server.", "err");
       } finally {
         btn.disabled = false;
-        loadGoogleLoginStatus();
-        checkChromeStatus(false);
+        btn.innerHTML = `<i class="fab fa-google"></i> Login Google`;
       }
     }
 
-    async function finishGoogleLogin() {
-      const btn = document.getElementById("btnGoogleLogin");
-      const btnDone = document.getElementById("btnGoogleLoginDone");
-      if (btn) { btn.disabled = true; btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i> Mengaktifkan CDP...`; }
-      if (btnDone) btnDone.disabled = true;
-
+    async function pollRemoteLoginFrame() {
+      if (!remoteLoginOpen) return;
+      if (remoteLoginTimer) clearTimeout(remoteLoginTimer);
       try {
-        const res = await fetch("/api/google-login/toggle", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ enable: false })
-        });
-        const data = await res.json();
-        if (!res.ok || !data.ok) {
-          showPopup(data.error || "Gagal mematikan mode login.", "err");
-        } else {
-          showPopup(data.message || "Chrome CDP aktif kembali.", "ok");
-          appendLog(`[LOGIN GOOGLE] ${data.message}`, "log-ok");
+        const stRes = await fetch("/api/google-login/status");
+        const st = await stRes.json();
+        if (st.width) remoteLoginWidth = st.width;
+        if (st.height) remoteLoginHeight = st.height;
+        if (st.url) document.getElementById("remoteLoginUrl").textContent = st.url;
+        if (st.error) {
+          document.getElementById("remoteLoginLoading").innerHTML = `<span style="color:var(--red)">${escapeHtml(st.error)}</span>`;
         }
-      } catch (e) {
-        showPopup("Gagal menghubungi server.", "err");
-      } finally {
-        if (btn) btn.disabled = false;
-        if (btnDone) btnDone.disabled = false;
-        loadGoogleLoginStatus();
-        checkChromeStatus(false);
+        if (st.active) {
+          const fRes = await fetch(`/api/google-login/frame?t=${Date.now()}`);
+          if (fRes.status === 200) {
+            const blob = await fRes.blob();
+            const img = document.getElementById("remoteLoginScreen");
+            if (img._blobUrl) URL.revokeObjectURL(img._blobUrl);
+            img._blobUrl = URL.createObjectURL(blob);
+            img.src = img._blobUrl;
+            img.style.display = "block";
+            document.getElementById("remoteLoginLoading").style.display = "none";
+          }
+        }
+      } catch (e) {}
+      if (remoteLoginOpen) {
+        remoteLoginTimer = setTimeout(pollRemoteLoginFrame, 450);
       }
+    }
+
+    async function onRemoteScreenClick(ev) {
+      const img = document.getElementById("remoteLoginScreen");
+      const rect = img.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const x = Math.round(((ev.clientX - rect.left) / rect.width) * remoteLoginWidth);
+      const y = Math.round(((ev.clientY - rect.top) / rect.height) * remoteLoginHeight);
+      await fetch("/api/google-login/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: "click", x, y })
+      });
+      document.getElementById("remoteTextInput").focus();
+    }
+
+    async function sendRemoteText(pressEnter) {
+      const inp = document.getElementById("remoteTextInput");
+      const val = inp.value;
+      inp.value = "";
+      await fetch("/api/google-login/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: "text", value: val, enter: !!pressEnter })
+      });
+    }
+
+    async function sendRemoteKey(key) {
+      await fetch("/api/google-login/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: "key", key })
+      });
+    }
+
+    async function sendRemoteScroll(dy) {
+      await fetch("/api/google-login/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: "scroll", dy })
+      });
+    }
+
+    async function closeRemoteGoogleLogin() {
+      remoteLoginOpen = false;
+      if (remoteLoginTimer) clearTimeout(remoteLoginTimer);
+      closeModal("modalRemoteLogin");
+      try {
+        const res = await fetch("/api/google-login/stop", { method: "POST" });
+        const data = await res.json();
+        showPopup(data.message || "Sesi login Google tersimpan.", "ok");
+      } catch (e) {}
+      checkChromeStatus(false);
     }
 
     async function saveSettingsUI() {
