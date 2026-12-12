@@ -160,7 +160,92 @@ def find_chrome_exe() -> str:
     for path in CHROME_CANDIDATES:
         if path and os.path.isfile(path):
             return path
+
+    # Fallback: cari Chromium bawaan Playwright (~/.cache/ms-playwright)
+    pw_cache = os.path.join(os.path.expanduser("~"), ".cache", "ms-playwright")
+    if os.path.isdir(pw_cache):
+        for root, _, files in os.walk(pw_cache):
+            for fname in ("chrome", "chrome.exe", "headless_shell"):
+                if fname in files:
+                    cand = os.path.join(root, fname)
+                    if os.path.isfile(cand):
+                        return cand
     return ""
+
+
+def launch_or_restart_chrome_cdp(force_restart: bool = False) -> tuple[bool, str, str]:
+    """Hidupkan atau restart Chrome/Chromium CDP pada CDP_PORT lintas OS (Windows/Linux/macOS/Docker)."""
+    if not force_restart and is_cdp_reachable():
+        return True, f"Chrome CDP (Port {CDP_PORT}) sudah aktif.", find_chrome_exe()
+
+    chrome_exe = find_chrome_exe()
+    if not chrome_exe:
+        return (
+            False,
+            "Binary Google Chrome / Chromium tidak ditemukan. Di Linux/Armbian jalankan: sudo apt update && sudo apt install -y chromium",
+            "",
+        )
+
+    # Jika force_restart, hentikan proses Chromium yang memakai PROFILE_FOLDER
+    if force_restart and os.name != "nt":
+        try:
+            subprocess.run(["pkill", "-f", PROFILE_FOLDER], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+            time.sleep(0.8)
+        except Exception:
+            pass
+
+    # Bersihkan file lock bekas crash
+    for lock_name in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
+        lp = os.path.join(PROFILE_FOLDER, lock_name)
+        if os.path.exists(lp) or os.path.islink(lp):
+            try:
+                os.remove(lp)
+            except Exception:
+                pass
+
+    args = [
+        chrome_exe,
+        f"--remote-debugging-port={CDP_PORT}",
+        "--remote-allow-origins=*",
+        f"--user-data-dir={PROFILE_FOLDER}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-dev-shm-usage",
+    ]
+
+    if os.name != "nt":
+        args.extend(["--no-sandbox", "--disable-gpu"])
+        # Jika Linux tanpa GUI ($DISPLAY & $WAYLAND_DISPLAY kosong), jalankan headless=new
+        if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+            args.append("--headless=new")
+
+    args.append("about:blank")
+
+    try:
+        popen_kwargs = {
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+        }
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        else:
+            popen_kwargs["start_new_session"] = True
+
+        subprocess.Popen(args, **popen_kwargs)
+    except Exception as e:
+        return False, f"Gagal menjalankan Chrome/Chromium: {e}", chrome_exe
+
+    # Tunggu hingga 12 detik sampai port CDP merespons
+    for _ in range(24):
+        time.sleep(0.5)
+        if is_cdp_reachable():
+            return True, f"Chrome CDP (Port {CDP_PORT}) berhasil diaktifkan.", chrome_exe
+
+    return (
+        False,
+        f"Chrome sudah dijalankan ({os.path.basename(chrome_exe)}), tetapi port {CDP_PORT} belum merespons. Cek RAM / library Chromium.",
+        chrome_exe,
+    )
 
 
 def ensure_chrome_cdp_running(start_url: str = "", wait_seconds: int = 5) -> tuple[bool, str]:
@@ -1501,7 +1586,29 @@ def api_chrome_status():
         "cdp_active": is_cdp_reachable(),
         "cdp_port": CDP_PORT,
         "running": RUN_STATE["running"],
+        "chrome_found": bool(find_chrome_exe()),
     })
+
+
+@app.route("/api/chrome/restart", methods=["POST"])
+def api_chrome_restart():
+    if RUN_STATE["running"]:
+        return jsonify({
+            "ok": False,
+            "error": "Tidak bisa me-refresh Chrome CDP saat eksekusi sedang berjalan.",
+        }), 409
+    data = request.get_json(silent=True) or {}
+    force_restart = bool(data.get("force", True))
+    ok, msg, chrome_bin = launch_or_restart_chrome_cdp(force_restart=force_restart)
+    status_code = 200 if ok else 400
+    return jsonify({
+        "ok": ok,
+        "cdp_active": is_cdp_reachable(),
+        "cdp_port": CDP_PORT,
+        "chrome_bin": chrome_bin,
+        "message": msg,
+        "error": "" if ok else msg,
+    }), status_code
 
 
 @app.route("/api/templates", methods=["GET"])

@@ -60,10 +60,15 @@
       </nav>
 
       <div class="sb-foot">
-        <button type="button" class="chrome-dot off" id="chromeDot" onclick="checkChromeStatus(true)" title="Klik untuk cek ulang koneksi Chrome CDP">
-          <i class="fas fa-circle"></i>
-          <span id="chromeDotText">Cek Chrome CDP...</span>
-        </button>
+        <div class="chrome-foot-row">
+          <button type="button" class="chrome-dot off" id="chromeDot" onclick="checkChromeStatus(true)" title="Klik untuk cek status Chrome CDP">
+            <i class="fas fa-circle"></i>
+            <span id="chromeDotText">Cek Chrome CDP...</span>
+          </button>
+          <button type="button" class="chrome-refresh-btn" id="btnRefreshCdp" onclick="restartChromeCdp()" title="Hidupkan / Refresh Chrome CDP" aria-label="Refresh Chrome CDP">
+            <i class="fas fa-arrows-rotate" id="icoRefreshCdp"></i>
+          </button>
+        </div>
       </div>
     </aside>
 
@@ -641,6 +646,38 @@
       } catch (e) {
         dot.className = "chrome-dot off";
         txt.textContent = "Server Offline";
+      }
+    }
+
+    async function restartChromeCdp() {
+      const btn = document.getElementById("btnRefreshCdp");
+      const ico = document.getElementById("icoRefreshCdp");
+      const txt = document.getElementById("chromeDotText");
+      if (btn) btn.disabled = true;
+      if (ico) ico.classList.add("fa-spin");
+      if (txt) txt.textContent = "Menghidupkan CDP...";
+      appendLog("[CHROME] Mencoba menghidupkan / refresh Chrome CDP...", "log-info");
+
+      try {
+        const res = await fetch("/api/chrome/restart", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ force: true })
+        });
+        const data = await res.json();
+        if (res.ok && data.ok) {
+          showPopup(data.message || "Chrome CDP aktif kembali.", "ok");
+          appendLog(`[CHROME] ${data.message}`, "log-ok");
+        } else {
+          showPopup(data.error || "Gagal menghidupkan Chrome CDP.", "err");
+          appendLog(`[CHROME ERROR] ${data.error || "Gagal menghidupkan Chrome CDP."}`, "log-err");
+        }
+      } catch (e) {
+        showPopup("Gagal menghubungi server saat refresh Chrome CDP.", "err");
+      } finally {
+        if (btn) btn.disabled = false;
+        if (ico) ico.classList.remove("fa-spin");
+        checkChromeStatus(false);
       }
     }
 
