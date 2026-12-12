@@ -229,6 +229,9 @@
                   <button type="button" class="btn btn-amber btn-sm" id="btnPause" onclick="togglePauseRun()">
                     <i class="fas fa-pause"></i> Jeda
                   </button>
+                  <button type="button" class="btn btn-danger btn-sm" id="btnStop" onclick="stopRun()">
+                    <i class="fas fa-stop"></i> Berhenti
+                  </button>
                 </div>
               </div>
             </section>
@@ -1297,6 +1300,30 @@
       }
     }
 
+    async function stopRun() {
+      if (!confirm("Hentikan eksekusi yang sedang berjalan?")) return;
+      const btnStop = document.getElementById("btnStop");
+      btnStop.disabled = true;
+      btnStop.innerHTML = `<i class="fas fa-spinner fa-spin"></i> Menghentikan...`;
+      try {
+        const res = await fetch("/api/run-stop", { method: "POST" });
+        const data = await res.json();
+        if (data.ok) {
+          showPopup("Menghentikan eksekusi...", "ok");
+          pollRunProgress();
+        } else {
+          showPopup(data.error || "Gagal menghentikan eksekusi.", "err");
+        }
+      } catch (e) {
+        showPopup("Gagal menghubungi server saat stop.", "err");
+      } finally {
+        setTimeout(() => {
+          btnStop.disabled = false;
+          btnStop.innerHTML = `<i class="fas fa-stop"></i> Berhenti`;
+        }, 1200);
+      }
+    }
+
     // ===== FITUR 5: BATCH FOTO MANAGER =====
     async function loadFotoList() {
       const grid = document.getElementById("fotoGrid");
@@ -1369,7 +1396,7 @@
             : `<span style="color:var(--muted)">-</span>`;
           return `<tr>
             <td>${escapeHtml(h.finished_at || h.started_at)}</td>
-            <td><b>${escapeHtml(h.template_name)}</b></td>
+            <td><b>${escapeHtml(h.template_name)}</b>${h.stopped ? ' <span class="badge badge-skip">STOP</span>' : ''}</td>
             <td>${h.total}</td>
             <td><span class="badge badge-ok">${h.sukses}</span></td>
             <td><span class="badge badge-err">${h.gagal}</span></td>

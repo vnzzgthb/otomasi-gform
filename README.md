@@ -17,7 +17,7 @@ Mendukung **Windows**, **Linux (Ubuntu / Debian / Armbian)**, **macOS**, serta *
   - Skala linier (`linear_scale`) & Peringkat (`rating`)
   - Kisi pilihan ganda (`grid_radio`) & Petak kotak centang (`grid_checkbox`)
 - **Multi-Slide & Kosongkan Draf Otomatis:** Otomatis mengosongkan draf tersimpan, berpindah antar halaman (*Berikutnya / Next*), hingga tombol *Kirim / Submit* dan verifikasi halaman sukses.
-- **Progress Real-Time, Jeda (Pause) & Ulangi Gagal:** Pantau progress live baris demi baris, jeda/lanjutkan eksekusi kapan saja, pilih rentang/centang baris tertentu, serta tombol 1-klik **Ulangi Gagal**.
+- **Progress Real-Time, Jeda (Pause), Berhenti (Stop) & Ulangi Gagal:** Pantau progress live baris demi baris, jeda/lanjutkan atau hentikan eksekusi kapan saja, pilih rentang/centang baris tertentu, serta tombol 1-klik **Ulangi Gagal**.
 - **Validasi Pra-Eksekusi (Pre-Check):** Cek link form, status Chrome CDP, kolom Excel, dan ketersediaan file foto sebelum eksekusi dimulai.
 - **Galeri Foto (Batch Upload via Browser):** Unggah banyak foto sekaligus langsung dari dashboard ke folder `foto/`.
 - **Manajemen Template + Export/Import JSON:** Simpan banyak template mapping lokal dan pindahkan antar perangkat dengan mudah.
@@ -236,7 +236,7 @@ APP_PASS=GantiDenganPasswordKuat123!
    - Klik **Pre-Check** untuk memvalidasi kelengkapan link, kolom Excel, file foto, dan koneksi Chrome CDP.
 4. **Eksekusi:**
    - Klik **Eksekusi Semua Baris** (atau centang/pilih rentang baris tertentu lalu klik **Eksekusi Terpilih**).
-   - Gunakan tombol **Jeda** untuk menjeda/melanjutkan sementara. Jika ada baris gagal, klik **Lihat** untuk melihat screenshot error, lalu klik **Ulangi Gagal** untuk mengulang hanya baris yang gagal.
+   - Gunakan tombol **Jeda** untuk menjeda/melanjutkan sementara atau **Berhenti** untuk menghentikan eksekusi. Jika ada baris gagal, klik **Lihat** untuk melihat screenshot error, lalu klik **Ulangi Gagal** untuk mengulang hanya baris yang gagal.
 
 ---
 

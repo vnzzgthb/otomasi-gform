@@ -66,19 +66,30 @@ APP_PASS = os.environ.get("APP_PASS", "gform123")
 # ===== ANTI-DOUBLE-RUN LOCK & LIVE JOB STATE =====
 RUN_LOCK = threading.Lock()
 JOB_LOCK = threading.RLock()
+STOP_EVENT = threading.Event()
 PAUSE_EVENT = threading.Event()
 PAUSE_EVENT.set()  # Set = berjalan, Clear = dijeda
 
 
-def _check_pause():
-    """Tunggu jika pengguna sedang menekan tombol Jeda (Pause)."""
+class ExecutionStoppedError(Exception):
+    """Dilempar saat pengguna menekan tombol Berhenti (Stop)."""
+    pass
+
+
+def _check_stop_or_pause():
+    """Cek Stop & Pause secara instan (dipanggil di setiap field & loop tunggu)."""
+    if STOP_EVENT.is_set():
+        raise ExecutionStoppedError("Eksekusi dihentikan oleh pengguna.")
     while not PAUSE_EVENT.is_set():
+        if STOP_EVENT.is_set():
+            raise ExecutionStoppedError("Eksekusi dihentikan saat dijeda.")
         time.sleep(0.2)
 
 RUN_STATE = {"running": False, "started_at": None}
 JOB_STATE = {
     "running": False,
     "paused": False,
+    "stop_requested": False,
     "session_id": "",
     "template_name": "",
     "started_at": "",
@@ -421,7 +432,7 @@ def upload_and_verify_file(page, question_block, raw_val: str, file_abs_path: st
     if not file_abs_path or not os.path.isfile(file_abs_path):
         raise FileNotFoundError(f"File tidak ditemukan di PC/folder foto: '{raw_val}'")
 
-    _check_pause()
+    _check_stop_or_pause()
     file_size_kb = round(os.path.getsize(file_abs_path) / 1024, 1)
     file_name = os.path.basename(file_abs_path)
     file_name_norm = norm_text(file_name)
@@ -459,7 +470,7 @@ def upload_and_verify_file(page, question_block, raw_val: str, file_abs_path: st
             page.locator(picker_iframe_sel).first.wait_for(state="visible", timeout=15000)
         except Exception:
             # Coba klik ulang sekali jika klik pertama belum memicu modal
-            _check_pause()
+            _check_stop_or_pause()
             upload_btn.first.click(force=True, timeout=5000)
             page.locator(picker_iframe_sel).first.wait_for(state="visible", timeout=15000)
 
@@ -468,7 +479,7 @@ def upload_and_verify_file(page, question_block, raw_val: str, file_abs_path: st
             has_text=re.compile(r"jelajah|browse|pilih file|select files|select a file", re.I)
         )
         jel_btn.first.wait_for(state="visible", timeout=15000)
-        _check_pause()
+        _check_stop_or_pause()
 
         # 4. Klik "Jelajah" / "Browse" dengan expect_file_chooser & tunggu upload ke Google Drive selesai
         try:
@@ -476,6 +487,8 @@ def upload_and_verify_file(page, question_block, raw_val: str, file_abs_path: st
                 with page.expect_file_chooser(timeout=12000) as fc_info:
                     jel_btn.first.click(timeout=5000)
                 fc_info.value.set_files(file_abs_path)
+        except ExecutionStoppedError:
+            raise
         except Exception:
             # Fallback jika expect_response timeout (misal koneksi lambat / format endpoint berbeda)
             try:
@@ -487,7 +500,7 @@ def upload_and_verify_file(page, question_block, raw_val: str, file_abs_path: st
 
         # 5. Tunggu hingga 4 detik untuk auto-close Picker; jika masih terbuka, pilih dari tab "Terbaru" -> "Sisipkan"
         for _ in range(8):
-            _check_pause()
+            _check_stop_or_pause()
             time.sleep(0.5)
             dlg_vis = (
                 page.locator("div.picker-dialog").first.is_visible()
@@ -503,7 +516,7 @@ def upload_and_verify_file(page, question_block, raw_val: str, file_abs_path: st
             else False
         )
         if dlg_vis:
-            _check_pause()
+            _check_stop_or_pause()
             rec_tab = picker.locator('[role="tab"], button, div').filter(
                 has_text=re.compile(r"^(terbaru|recent)$", re.I)
             )
@@ -525,11 +538,13 @@ def upload_and_verify_file(page, question_block, raw_val: str, file_abs_path: st
     # 6. Verifikasi hingga 30 detik (60 x 0.5s) sampai nama file / tombol hapus muncul di blok pertanyaan
     verified = False
     for _ in range(60):
-        _check_pause()
+        _check_stop_or_pause()
         try:
             if page.is_closed():
                 raise RuntimeError("Halaman browser tertutup saat proses upload foto berlangsung.")
             block_txt = norm_text(question_block.inner_text())
+        except ExecutionStoppedError:
+            raise
         except Exception:
             block_txt = ""
 
@@ -937,7 +952,7 @@ def click_next_slide_safe(page) -> bool:
     prev_url = page.url
 
     for attempt in range(3):
-        _check_pause()
+        _check_stop_or_pause()
         cur_next = page.locator('div[role="button"], button').filter(has_text=next_re)
         if cur_next.count() == 0:
             # Tombol Berikutnya sudah hilang -> cek apakah sudah di slide baru
@@ -961,7 +976,7 @@ def click_next_slide_safe(page) -> bool:
                 continue
 
         for _ in range(35):
-            _check_pause()
+            _check_stop_or_pause()
             time.sleep(0.2)
             try:
                 if page.is_closed():
@@ -980,6 +995,8 @@ def click_next_slide_safe(page) -> bool:
                 ):
                     time.sleep(0.4)
                     return True
+            except ExecutionStoppedError:
+                raise
             except Exception:
                 time.sleep(0.15)
 
@@ -1079,7 +1096,7 @@ def try_clear_saved_draft(page) -> bool:
 
 def wait_for_form_or_login(page):
     for _ in range(40):
-        _check_pause()
+        _check_stop_or_pause()
         try:
             if page.locator('div[role="listitem"]').count() > 0 and "accounts.google.com" not in page.url:
                 return "ready"
@@ -1093,7 +1110,7 @@ def wait_for_form_or_login(page):
 
         if "accounts.google.com" in page.url or ("sign in" in body_txt and "google" in body_txt):
             for _ in range(120):
-                _check_pause()
+                _check_stop_or_pause()
                 time.sleep(1.0)
                 if "accounts.google.com" not in page.url and page.locator('div[role="listitem"]').count() > 0:
                     return "ready"
@@ -1232,7 +1249,7 @@ def submit_via_playwright(
                 ]
 
                 for slide_local_idx, item in enumerate(slide_items):
-                    _check_pause()
+                    _check_stop_or_pause()
                     # Cek page sebelum setiap field
                     if page.is_closed():
                         return False, f"Halaman browser tertutup saat mengisi Slide {current_slide}.", field_logs
@@ -1266,6 +1283,8 @@ def submit_via_playwright(
                         field_logs.append(
                             f"Slide {current_slide} | {entry_id} [{ftype}] ({excel_col}) -> {detail_fill}"
                         )
+                    except ExecutionStoppedError:
+                        raise
                     except Exception as fe:
                         err_detail = (
                             f"Slide {current_slide} | {entry_id} [{ftype}] ({excel_col}) "
@@ -1359,6 +1378,9 @@ def submit_via_playwright(
 
             succeeded = True
             return True, "Terkirim & terkonfirmasi halaman sukses Google Form", field_logs
+        except ExecutionStoppedError:
+            keep_page_open = False
+            raise
         except Exception as e:
             err_msg = str(e)
             # Cek apakah error karena page closed
@@ -2232,8 +2254,15 @@ def _background_run_worker(
 
         total_target = len(target_rows)
         for pos, (row_num, row) in enumerate(target_rows):
-            # Tunggu jika sedang Pause
-            _check_pause()
+            # Cek Stop & Pause sebelum baris baru
+            if STOP_EVENT.is_set():
+                _append_job_log("[STOP] Eksekusi dihentikan oleh pengguna.", "log-skip")
+                break
+            try:
+                _check_stop_or_pause()
+            except ExecutionStoppedError:
+                _append_job_log("[STOP] Eksekusi dihentikan saat dijeda.", "log-skip")
+                break
 
             waktu = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             row_map = {str(k).strip(): clean_cell_value(v) for k, v in row.items()}
@@ -2293,16 +2322,20 @@ def _background_run_worker(
                 ss_name = f"err_{session_id}_row{row_num}.png"
                 ss_full = os.path.join(SCREENSHOTS_DIR, ss_name) if screenshot_on_err else ""
 
-                ok, detail_msg, f_logs = submit_via_playwright(
-                    view_url,
-                    row_mappings,
-                    row_map,
-                    max_slides=max_slides,
-                    playwright_instance=pw_ctx,
-                    cdp_browser=cdp_browser,
-                    is_last_row=(pos == total_target - 1),
-                    screenshot_path=ss_full,
-                )
+                try:
+                    ok, detail_msg, f_logs = submit_via_playwright(
+                        view_url,
+                        row_mappings,
+                        row_map,
+                        max_slides=max_slides,
+                        playwright_instance=pw_ctx,
+                        cdp_browser=cdp_browser,
+                        is_last_row=(pos == total_target - 1),
+                        screenshot_path=ss_full,
+                    )
+                except ExecutionStoppedError:
+                    _append_job_log(f"[STOP] Eksekusi dihentikan pada Baris {row_num}.", "log-skip")
+                    break
                 if not ok and ss_full and os.path.isfile(ss_full):
                     screenshot_file = ss_name
                 if delay_sec > 0:
@@ -2340,8 +2373,12 @@ def _background_run_worker(
                 else:
                     JOB_STATE["gagal"] += 1
 
-            if delay_sec > 0 and (pos + 1) < total_target:
-                time.sleep(delay_sec)
+            if delay_sec > 0 and (pos + 1) < total_target and not STOP_EVENT.is_set():
+                slept = 0.0
+                while slept < delay_sec and not STOP_EVENT.is_set():
+                    step = min(0.25, delay_sec - slept)
+                    time.sleep(step)
+                    slept += step
     except Exception as e:
         tb = traceback.format_exc()
         try:
@@ -2386,6 +2423,7 @@ def _background_run_worker(
                 "sukses": sukses_c,
                 "gagal": gagal_c,
                 "lewat": lewat_c,
+                "stopped": STOP_EVENT.is_set(),
                 "screenshots": [
                     {"baris": r["baris"], "file": r["screenshot"], "detail": r["detail"]}
                     for r in results if r.get("screenshot")
@@ -2461,6 +2499,7 @@ def api_run_start():
     view_url = normalize_form_url(raw_form_url, mode="viewform")
     session_id = datetime.now().strftime("%Y%m%d_%H%M%S")
 
+    STOP_EVENT.clear()
     PAUSE_EVENT.set()
     RUN_STATE["running"] = True
     RUN_STATE["started_at"] = datetime.now().strftime("%H:%M:%S")
@@ -2469,6 +2508,7 @@ def api_run_start():
         JOB_STATE.update({
             "running": True,
             "paused": False,
+            "stop_requested": False,
             "session_id": session_id,
             "template_name": template_name or "Manual",
             "started_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -2503,6 +2543,7 @@ def api_run_progress():
             "ok": True,
             "running": JOB_STATE["running"],
             "paused": JOB_STATE["paused"],
+            "stop_requested": JOB_STATE["stop_requested"],
             "session_id": JOB_STATE["session_id"],
             "template_name": JOB_STATE["template_name"],
             "started_at": JOB_STATE["started_at"],
@@ -2539,6 +2580,18 @@ def api_run_pause():
     else:
         _append_job_log("[RESUME] Eksekusi dilanjutkan.", "log-run")
     return jsonify({"ok": True, "paused": now_paused})
+
+
+@app.route("/api/run-stop", methods=["POST"])
+def api_run_stop():
+    if not JOB_STATE["running"]:
+        return jsonify({"ok": False, "error": "Tidak ada eksekusi yang sedang berjalan."}), 400
+    STOP_EVENT.set()
+    PAUSE_EVENT.set()
+    with JOB_LOCK:
+        JOB_STATE["stop_requested"] = True
+    _append_job_log("[STOP] Permintaan berhenti diterima, menghentikan eksekusi...", "log-skip")
+    return jsonify({"ok": True, "stop_requested": True})
 
 
 # ==========================================================================
