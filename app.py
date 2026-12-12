@@ -63,6 +63,32 @@ app.secret_key = os.environ.get("SECRET_KEY", "").strip() or secrets.token_hex(3
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=7)
+app.config["SESSION_REFRESH_EACH_REQUEST"] = False
+
+REVOKED_SESSIONS = set()
+
+
+def _is_session_authenticated() -> bool:
+    if not AUTH_ENABLED:
+        return True
+    if session.get("authenticated") is not True:
+        return False
+    sid = session.get("sid")
+    if sid and sid in REVOKED_SESSIONS:
+        session.clear()
+        return False
+    return True
+
+
+def _clear_and_revoke_session():
+    sid = session.get("sid")
+    if sid:
+        REVOKED_SESSIONS.add(sid)
+        if len(REVOKED_SESSIONS) > 2000:
+            REVOKED_SESSIONS.clear()
+            REVOKED_SESSIONS.add(sid)
+    session.clear()
+    session.modified = True
 
 
 @app.after_request
@@ -1905,12 +1931,12 @@ def require_login():
         return None
     path = request.path or "/"
     if (
-        path == "/login"
+        path in ("/login", "/logout")
         or path.startswith("/static/")
         or path in ("/api/health", "/api/auth/login", "/api/auth/logout", "/api/auth/status")
     ):
         return None
-    if session.get("authenticated") is True:
+    if _is_session_authenticated():
         return None
     if path.startswith("/api/") or path in ("/preview-excel", "/run-all", "/run-start", "/download-log"):
         return jsonify({"ok": False, "error": "Sesi habis atau belum login. Silakan login terlebih dahulu."}), 401
@@ -1920,24 +1946,36 @@ def require_login():
 def _is_admin() -> bool:
     if not AUTH_ENABLED:
         return True
-    return session.get("role", "admin") == "admin"
+    return _is_session_authenticated() and session.get("role", "admin") == "admin"
 
 
 @app.route("/login", methods=["GET"])
 def login_page():
-    if not AUTH_ENABLED or session.get("authenticated") is True:
+    if not AUTH_ENABLED or _is_session_authenticated():
         return redirect(url_for("index"))
-    return render_template("login.html")
+    resp = app.make_response(render_template("login.html"))
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    return resp
+
+
+@app.route("/logout", methods=["GET", "POST"])
+def logout_page():
+    _clear_and_revoke_session()
+    resp = redirect(url_for("login_page"))
+    resp.delete_cookie(app.config.get("SESSION_COOKIE_NAME", "session"), path="/")
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    return resp
 
 
 @app.route("/api/auth/status", methods=["GET"])
 def api_auth_status():
+    authed = _is_session_authenticated()
     return jsonify({
         "ok": True,
         "enabled": AUTH_ENABLED,
-        "authenticated": (not AUTH_ENABLED) or (session.get("authenticated") is True),
-        "user": session.get("user", "") if session.get("authenticated") else "",
-        "role": session.get("role", "admin") if (not AUTH_ENABLED or session.get("authenticated")) else "",
+        "authenticated": authed,
+        "user": session.get("user", "") if authed else "",
+        "role": session.get("role", "admin") if authed else "",
     })
 
 
@@ -1950,8 +1988,10 @@ def api_auth_login():
     password = str(data.get("password") or "")
     matched = verify_user_credentials(username, password, APP_USER, APP_PASS, USERS_FILE)
     if matched:
+        session.clear()
         session.permanent = True
         session["authenticated"] = True
+        session["sid"] = secrets.token_hex(16)
         session["user"] = matched["username"]
         session["role"] = matched["role"]
         return jsonify({"ok": True, "success": True, "user": matched["username"], "role": matched["role"]})
@@ -1960,13 +2000,18 @@ def api_auth_login():
 
 @app.route("/api/auth/logout", methods=["POST"])
 def api_auth_logout():
-    session.clear()
-    return jsonify({"ok": True, "success": True})
+    _clear_and_revoke_session()
+    resp = jsonify({"ok": True, "success": True})
+    resp.delete_cookie(app.config.get("SESSION_COOKIE_NAME", "session"), path="/")
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    return resp
 
 
 @app.route("/")
 def index():
-    return render_template("index.html", default_form_url=DEFAULT_FORM_URL)
+    resp = app.make_response(render_template("index.html", default_form_url=DEFAULT_FORM_URL))
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    return resp
 
 
 @app.route("/api/health", methods=["GET"])

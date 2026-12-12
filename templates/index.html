@@ -2215,10 +2215,20 @@
       } catch (e) {}
     }
 
+    let chromeStatusInterval = null;
+    let googleAuthInterval = null;
+
     async function doLogout() {
       if (!confirm("Keluar dari dashboard Otomasi GForm?")) return;
-      try { await fetch("/api/auth/logout", { method: "POST" }); } catch (e) {}
-      window.location.replace("/login");
+      liveChromeOpen = false;
+      if (livePollTimer) clearTimeout(livePollTimer);
+      if (pollTimer) clearTimeout(pollTimer);
+      if (chromeStatusInterval) clearInterval(chromeStatusInterval);
+      if (googleAuthInterval) clearInterval(googleAuthInterval);
+      try {
+        await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
+      } catch (e) {}
+      window.location.replace("/logout");
     }
 
     async function resumeActiveExecutionIfRunning() {
@@ -2249,8 +2259,8 @@
       checkChromeStatus(false);
       checkGoogleAuthStatus(false, false);
       resumeActiveExecutionIfRunning();
-      setInterval(() => checkChromeStatus(false), 8000);
-      setInterval(() => checkGoogleAuthStatus(false, false), 5000);
+      chromeStatusInterval = setInterval(() => checkChromeStatus(false), 8000);
+      googleAuthInterval = setInterval(() => checkGoogleAuthStatus(false, false), 5000);
     });
   </script>
 </body>
