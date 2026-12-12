@@ -16,6 +16,7 @@ import urllib.request
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from flask import Flask, render_template, request, jsonify, send_file, session, redirect, url_for, Response
+from werkzeug.middleware.proxy_fix import ProxyFix
 import pandas as pd
 import requests
 from playwright.sync_api import sync_playwright
@@ -56,10 +57,20 @@ def _load_dotenv_file(env_path: str):
 _load_dotenv_file(os.path.join(BASE_DIR, ".env"))
 
 app = Flask(__name__)
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
+app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024  # 50 MB max upload
 app.secret_key = os.environ.get("SECRET_KEY", "").strip() or secrets.token_hex(32)
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=7)
+
+
+@app.after_request
+def add_security_headers(response):
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    return response
 
 AUTH_ENABLED = os.environ.get("AUTH_ENABLED", "true").strip().lower() not in ("0", "false", "no", "off")
 APP_USER = os.environ.get("APP_USER", "admin").strip()

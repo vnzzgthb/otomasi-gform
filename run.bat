@@ -1,6 +1,18 @@
 @echo off
-title Otomasi GForm - Launcher Lengkap
+setlocal enabledelayedexpansion
+title Otomasi GForm - Launcher Windows
 cd /d "%~dp0"
+
+set "PORT=5000"
+set "CDP_PORT=9222"
+if exist ".env" (
+    for /f "usebackq tokens=1,* delims==" %%A in (".env") do (
+        set "K=%%A"
+        set "V=%%B"
+        if /i "!K!"=="PORT" set "PORT=!V!"
+        if /i "!K!"=="CDP_PORT" set "CDP_PORT=!V!"
+    )
+)
 
 set "PYTHON_EXE=python"
 if exist "%~dp0.venv\Scripts\python.exe" (
@@ -16,25 +28,28 @@ if exist "C:\Program Files\Google\Chrome\Application\chrome.exe" (
     set "CHROME_EXE=%LocalAppData%\Google\Chrome\Application\chrome.exe"
 )
 
-echo [1/3] Menyiapkan Google Chrome port 9222...
-taskkill /F /IM chrome.exe >nul 2>&1
-timeout /t 1 /nobreak >nul
-
-if defined CHROME_EXE (
-    start "" "%CHROME_EXE%" --remote-debugging-port=9222 --remote-allow-origins=* --user-data-dir="%~dp0chrome_real_session" --no-first-run --no-default-browser-check
+echo [1/3] Menyiapkan Google Chrome CDP di port !CDP_PORT!...
+netstat -ano | findstr ":!CDP_PORT! " | findstr "LISTENING" >nul
+if errorlevel 1 (
+    if defined CHROME_EXE (
+        start "" "!CHROME_EXE!" --remote-debugging-port=!CDP_PORT! --remote-allow-origins=* --user-data-dir="%~dp0chrome_real_session" --no-first-run --no-default-browser-check --window-size=1280,720 "about:blank"
+        timeout /t 2 /nobreak >nul
+    ) else (
+        echo [INFO] Google Chrome default tidak ditemukan; aplikasi akan menggunakan Playwright Chromium jika tersedia.
+    )
 ) else (
-    echo [PERINGATAN] Google Chrome tidak ditemukan. Melanjutkan tanpa Chrome CDP...
+    echo       Chrome CDP port !CDP_PORT! sudah aktif.
 )
 
-echo [2/3] Menjalankan server Flask (app.py)...
-for /f "tokens=5" %%a in ('netstat -ano ^| findstr ":5000 " ^| findstr "LISTENING"') do taskkill /F /PID %%a >nul 2>&1
-start "Server Flask Otomasi GForm" cmd /k ""%PYTHON_EXE%" app.py"
+echo [2/3] Menjalankan server Flask (app.py) di port !PORT!...
+for /f "tokens=5" %%a in ('netstat -ano ^| findstr ":!PORT! " ^| findstr "LISTENING"') do taskkill /F /PID %%a >nul 2>&1
+start "Server Flask Otomasi GForm" cmd /k "set PORT=!PORT!&& set CDP_PORT=!CDP_PORT!&& "!PYTHON_EXE!" app.py"
 
-echo Menunggu server Flask siap di port 5000...
+echo Menunggu server Flask siap di port !PORT!...
 set /a COUNT=0
 :WAIT_FLASK
 timeout /t 1 /nobreak >nul
-netstat -ano | findstr ":5000 " | findstr "LISTENING" >nul
+netstat -ano | findstr ":!PORT! " | findstr "LISTENING" >nul
 if %errorlevel%==0 goto SERVER_READY
 set /a COUNT+=1
 if %COUNT% GEQ 20 goto SERVER_READY
@@ -42,15 +57,10 @@ goto WAIT_FLASK
 
 :SERVER_READY
 timeout /t 1 /nobreak >nul
-echo [3/3] Membuka halaman web http://127.0.0.1:5000 di Google Chrome...
-
-if defined CHROME_EXE (
-    start "" "%CHROME_EXE%" --user-data-dir="%~dp0chrome_real_session" "http://127.0.0.1:5000"
-) else (
-    start "" http://127.0.0.1:5000
-)
+echo [3/3] Membuka dashboard http://127.0.0.1:!PORT! ...
+start "" http://127.0.0.1:!PORT!
 
 echo.
-echo [SELESAI] Chrome dan Server Flask sudah berjalan.
-echo Jika belum login akun Google di Chrome, silakan login dulu di jendela Chrome yang terbuka.
+echo [SELESAI] Chrome CDP dan Server Flask sudah berjalan.
+echo Untuk login akun Google, cukup buka menu "Login Google" di sidebar kiri dashboard.
 pause

@@ -559,6 +559,14 @@
                     <input type="checkbox" class="row-cb" id="setScreenshotErr" checked />
                   </div>
 
+                  <div class="setting-row">
+                    <div class="sr-info">
+                      <h4>Tampilkan Live Chrome Otomatis Saat Eksekusi</h4>
+                      <p>Buka layar Live Chrome CDP secara otomatis di Dashboard setiap kali proses eksekusi dimulai.</p>
+                    </div>
+                    <input type="checkbox" class="row-cb" id="setAutoShowLive" checked />
+                  </div>
+
                   <div class="btn-row">
                     <button type="button" class="btn btn-primary btn-sm" id="btnSaveSettings" onclick="saveSettingsUI()">
                       <i class="fas fa-floppy-disk"></i> Simpan Pengaturan
@@ -672,6 +680,7 @@
     let currentView = "all";
     let googleLoggedIn = false;
     let googleEmail = "";
+    let autoShowLiveOnRun = true;
 
     const THEME_STORAGE_KEY = "otomasi_gform_theme";
 
@@ -1420,10 +1429,12 @@
         document.getElementById("progPct").textContent = "0%";
         document.getElementById("progLabel").textContent = "Memulai eksekusi...";
 
-        // Otomatis tampilkan & jalankan stream Live Chrome setiap kali eksekusi dimulai!
-        openLiveChromePanel({ autoFromExec: true, scroll: window.innerWidth <= 1024 });
+        // Otomatis tampilkan & jalankan stream Live Chrome jika pengaturan aktif
+        if (autoShowLiveOnRun) {
+          openLiveChromePanel({ autoFromExec: true, scroll: window.innerWidth <= 1024 });
+        }
 
-        showPopup("Eksekusi dimulai — layar Live Chrome aktif!", "ok");
+        showPopup(autoShowLiveOnRun ? "Eksekusi dimulai — layar Live Chrome aktif!" : "Eksekusi dimulai di background...", "ok");
         pollRunProgress();
       } catch (e) {
         showPopup("Gagal menghubungi server untuk memulai eksekusi.", "err");
@@ -1638,6 +1649,9 @@
         if (!data.ok) return;
         const s = data.settings || {};
         document.getElementById("setScreenshotErr").checked = s.screenshot_on_error !== false;
+        autoShowLiveOnRun = s.auto_show_live_on_run !== false;
+        const autoLiveEl = document.getElementById("setAutoShowLive");
+        if (autoLiveEl) autoLiveEl.checked = autoShowLiveOnRun;
 
         const isAdmin = !!data.is_admin;
         document.getElementById("btnSaveSettings").disabled = !isAdmin;
@@ -2130,6 +2144,7 @@
     async function saveSettingsUI() {
       const payload = {
         screenshot_on_error: document.getElementById("setScreenshotErr").checked,
+        auto_show_live_on_run: document.getElementById("setAutoShowLive").checked,
       };
       const res = await fetch("/api/settings", {
         method: "POST",
@@ -2138,6 +2153,7 @@
       });
       const data = await res.json();
       if (!res.ok || !data.ok) { showPopup(data.error || "Gagal menyimpan pengaturan.", "err"); return; }
+      autoShowLiveOnRun = data.settings.auto_show_live_on_run !== false;
       showPopup("Pengaturan berhasil disimpan.", "ok");
     }
 
@@ -2228,6 +2244,7 @@
       initLiveChromeInteractions();
       appendLog("[INFO] Siap digunakan. Layar Live Chrome CDP otomatis muncul saat eksekusi & dapat diklik/disentuh.", "log-info");
       checkAuthStatus();
+      loadSettingsUI();
       loadTemplatesFromServer();
       checkChromeStatus(false);
       checkGoogleAuthStatus(false, false);

@@ -1,15 +1,11 @@
 FROM python:3.12-slim
 
-# System deps: Chromium (mendukung amd64 & arm64), Xvfb, noVNC (untuk login Google)
+# System deps: Chromium (mendukung linux/amd64 & linux/arm64), Xvfb (virtual display 1280x720)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
     chromium \
     xvfb \
-    fluxbox \
-    x11vnc \
-    novnc \
-    websockify \
     procps \
     fonts-liberation \
     fonts-noto-color-emoji \
@@ -25,8 +21,8 @@ RUN pip install --no-cache-dir -r requirements.txt gunicorn>=22.0.0
 COPY . .
 
 # Normalisasi line-ending LF & siapkan direktori runtime
-RUN sed -i 's/\r$//' /app/docker-entrypoint.sh /app/start.sh /app/install.sh 2>/dev/null || true \
-    && chmod +x /app/docker-entrypoint.sh /app/start.sh /app/install.sh \
+RUN sed -i 's/\r$//' /app/docker-entrypoint.sh /app/start.sh /app/install.sh /app/start-cloudflare.sh 2>/dev/null || true \
+    && chmod +x /app/docker-entrypoint.sh /app/start.sh /app/install.sh /app/start-cloudflare.sh \
     && mkdir -p /app/data /app/uploads /app/foto /app/chrome_real_session
 
 ENV HOST=0.0.0.0 \
@@ -37,7 +33,7 @@ ENV HOST=0.0.0.0 \
     TZ=Asia/Jakarta \
     PYTHONUNBUFFERED=1
 
-EXPOSE 5000 6080
+EXPOSE 5000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD curl -fsS http://127.0.0.1:5000/api/health || exit 1

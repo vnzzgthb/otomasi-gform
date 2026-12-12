@@ -217,6 +217,7 @@ def delete_user(users_file: str, username: str) -> tuple[bool, str]:
 # ==========================================================================
 DEFAULT_SETTINGS = {
     "screenshot_on_error": True,
+    "auto_show_live_on_run": True,
 }
 
 
