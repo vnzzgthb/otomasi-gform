@@ -86,6 +86,12 @@ def _check_stop_or_pause():
         time.sleep(0.2)
 
 RUN_STATE = {"running": False, "started_at": None}
+GOOGLE_LOGIN_STATE = {
+    "active": False,
+    "mode": "",
+    "procs": [],
+    "novnc_port": int(os.environ.get("NOVNC_PORT", "6080")),
+}
 JOB_STATE = {
     "running": False,
     "paused": False,
@@ -161,15 +167,22 @@ def find_chrome_exe() -> str:
         if path and os.path.isfile(path):
             return path
 
-    # Fallback: cari Chromium bawaan Playwright (~/.cache/ms-playwright)
+    # Fallback: cari Chromium bawaan Playwright (~/.cache/ms-playwright), prioritaskan full chrome sebelum headless_shell
     pw_cache = os.path.join(os.path.expanduser("~"), ".cache", "ms-playwright")
     if os.path.isdir(pw_cache):
+        fallback_headless = ""
         for root, _, files in os.walk(pw_cache):
-            for fname in ("chrome", "chrome.exe", "headless_shell"):
+            for fname in ("chrome", "chrome.exe"):
                 if fname in files:
                     cand = os.path.join(root, fname)
                     if os.path.isfile(cand):
                         return cand
+            if not fallback_headless and "headless_shell" in files:
+                cand = os.path.join(root, "headless_shell")
+                if os.path.isfile(cand):
+                    fallback_headless = cand
+        if fallback_headless:
+            return fallback_headless
     return ""
 
 
@@ -215,35 +228,57 @@ def launch_or_restart_chrome_cdp(force_restart: bool = False) -> tuple[bool, str
 
     if os.name != "nt":
         args.extend(["--no-sandbox", "--disable-gpu"])
-        # Jika Linux tanpa GUI ($DISPLAY & $WAYLAND_DISPLAY kosong), jalankan headless=new
-        if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+        # Jika Linux tanpa GUI ($DISPLAY & $WAYLAND_DISPLAY kosong), jalankan headless=new (kecuali binary headless_shell)
+        is_hs = os.path.basename(chrome_exe).lower().startswith("headless_shell")
+        if not is_hs and not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
             args.append("--headless=new")
 
     args.append("about:blank")
 
+    err_log_path = os.path.join(BASE_DIR, "chrome_cdp_error.log")
+    err_fp = None
     try:
+        err_fp = open(err_log_path, "wb")
         popen_kwargs = {
             "stdout": subprocess.DEVNULL,
-            "stderr": subprocess.DEVNULL,
+            "stderr": err_fp,
         }
         if os.name == "nt":
             popen_kwargs["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
         else:
             popen_kwargs["start_new_session"] = True
 
-        subprocess.Popen(args, **popen_kwargs)
+        proc = subprocess.Popen(args, **popen_kwargs)
     except Exception as e:
+        if err_fp:
+            err_fp.close()
         return False, f"Gagal menjalankan Chrome/Chromium: {e}", chrome_exe
 
     # Tunggu hingga 12 detik sampai port CDP merespons
     for _ in range(24):
         time.sleep(0.5)
         if is_cdp_reachable():
+            if err_fp:
+                err_fp.close()
             return True, f"Chrome CDP (Port {CDP_PORT}) berhasil diaktifkan.", chrome_exe
+        if proc.poll() is not None:
+            break
+
+    if err_fp:
+        err_fp.close()
+
+    err_detail = ""
+    try:
+        with open(err_log_path, "r", encoding="utf-8", errors="ignore") as f:
+            lines = [ln.strip() for ln in f.read().splitlines() if ln.strip()]
+            if lines:
+                err_detail = " | Error: " + " ; ".join(lines[-3:])[:260]
+    except Exception:
+        pass
 
     return (
         False,
-        f"Chrome sudah dijalankan ({os.path.basename(chrome_exe)}), tetapi port {CDP_PORT} belum merespons. Cek RAM / library Chromium.",
+        f"Chrome ({os.path.basename(chrome_exe)}) gagal aktif di port {CDP_PORT}.{err_detail}",
         chrome_exe,
     )
 
@@ -1609,6 +1644,226 @@ def api_chrome_restart():
         "message": msg,
         "error": "" if ok else msg,
     }), status_code
+
+
+def _stop_google_login_procs():
+    for proc in list(GOOGLE_LOGIN_STATE.get("procs") or []):
+        try:
+            proc.terminate()
+            proc.wait(timeout=2)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+    GOOGLE_LOGIN_STATE["procs"] = []
+    if os.name != "nt":
+        for pat in ("x11vnc", "websockify"):
+            try:
+                subprocess.run(["pkill", "-f", pat], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
+            except Exception:
+                pass
+        try:
+            subprocess.run(["pkill", "-f", PROFILE_FOLDER], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+            time.sleep(0.8)
+        except Exception:
+            pass
+    GOOGLE_LOGIN_STATE["active"] = False
+    GOOGLE_LOGIN_STATE["mode"] = ""
+
+
+@app.route("/api/google-login/status", methods=["GET"])
+def api_google_login_status():
+    has_novnc = (
+        os.name != "nt"
+        and bool(shutil.which("Xvfb"))
+        and bool(shutil.which("x11vnc"))
+        and bool(shutil.which("websockify"))
+        and os.path.isdir("/usr/share/novnc")
+    )
+    return jsonify({
+        "ok": True,
+        "active": bool(GOOGLE_LOGIN_STATE["active"]),
+        "mode": GOOGLE_LOGIN_STATE["mode"],
+        "novnc_port": GOOGLE_LOGIN_STATE["novnc_port"],
+        "has_novnc_tools": has_novnc,
+        "is_linux": os.name != "nt",
+    })
+
+
+@app.route("/api/google-login/toggle", methods=["POST"])
+def api_google_login_toggle():
+    if not _is_admin():
+        return jsonify({"ok": False, "error": "Hanya Admin yang dapat mengubah mode login Google."}), 403
+    if RUN_STATE["running"]:
+        return jsonify({"ok": False, "error": "Tidak bisa mengaktifkan login Google saat eksekusi sedang berjalan."}), 409
+
+    data = request.get_json(silent=True) or {}
+    enable = bool(data.get("enable"))
+    novnc_port = GOOGLE_LOGIN_STATE["novnc_port"]
+
+    if not enable:
+        _stop_google_login_procs()
+        ok, msg, _ = launch_or_restart_chrome_cdp(force_restart=True)
+        return jsonify({
+            "ok": True,
+            "active": False,
+            "mode": "",
+            "cdp_active": is_cdp_reachable(),
+            "message": f"Mode Login Google dimatikan. {msg}",
+        })
+
+    # === ENABLE MANUAL GOOGLE LOGIN ===
+    chrome_exe = find_chrome_exe()
+    if not chrome_exe:
+        return jsonify({
+            "ok": False,
+            "error": "Chrome/Chromium tidak ditemukan. Di Linux/Armbian jalankan: sudo apt update && sudo apt install -y chromium",
+        }), 400
+
+    # Windows / macOS Desktop -> buka langsung tab login Google di Chrome dengan profil yang sama
+    if os.name == "nt" or (os.environ.get("DISPLAY") and not os.path.exists("/.dockerenv")):
+        try:
+            args = [
+                chrome_exe,
+                f"--remote-debugging-port={CDP_PORT}",
+                "--remote-allow-origins=*",
+                f"--user-data-dir={PROFILE_FOLDER}",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "https://accounts.google.com/",
+            ]
+            popen_kwargs = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+            if os.name == "nt":
+                popen_kwargs["creationflags"] = 0x00000008 | 0x00000200
+            else:
+                popen_kwargs["start_new_session"] = True
+            subprocess.Popen(args, **popen_kwargs)
+            GOOGLE_LOGIN_STATE["active"] = True
+            GOOGLE_LOGIN_STATE["mode"] = "desktop"
+            return jsonify({
+                "ok": True,
+                "active": True,
+                "mode": "desktop",
+                "message": "Halaman login Google dibuka di jendela Chrome. Silakan login lalu matikan toggle ini.",
+            })
+        except Exception as e:
+            return jsonify({"ok": False, "error": f"Gagal membuka Chrome: {e}"}), 500
+
+    # Linux Headless / Armbian / Docker -> jalankan Xvfb + Chromium + x11vnc + noVNC
+    missing = []
+    if not shutil.which("Xvfb"):
+        missing.append("xvfb")
+    if not shutil.which("x11vnc"):
+        missing.append("x11vnc")
+    if not shutil.which("websockify"):
+        missing.append("websockify")
+    if not os.path.isdir("/usr/share/novnc"):
+        missing.append("novnc")
+    if missing:
+        return jsonify({
+            "ok": False,
+            "error": f"Paket belum terinstall di Linux: {', '.join(missing)}. Jalankan: sudo apt update && sudo apt install -y xvfb x11vnc novnc websockify fluxbox",
+        }), 400
+
+    _stop_google_login_procs()
+
+    # Bersihkan lock profil Chrome sebelum buka headful
+    for lock_name in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
+        lp = os.path.join(PROFILE_FOLDER, lock_name)
+        if os.path.exists(lp) or os.path.islink(lp):
+            try:
+                os.remove(lp)
+            except Exception:
+                pass
+
+    procs = []
+    env_vnc = os.environ.copy()
+    env_vnc["DISPLAY"] = ":99"
+
+    try:
+        # 1. Virtual display :99 (jika belum ada)
+        if not os.path.exists("/tmp/.X99-lock"):
+            p_xvfb = subprocess.Popen(
+                ["Xvfb", ":99", "-screen", "0", "1280x720x24", "-nolisten", "tcp"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            procs.append(p_xvfb)
+            time.sleep(1.0)
+
+        # 2. Window manager ringan (opsional)
+        if shutil.which("fluxbox"):
+            p_wm = subprocess.Popen(
+                ["fluxbox"],
+                env=env_vnc,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            procs.append(p_wm)
+            time.sleep(0.5)
+
+        # 3. Chromium headful di :99 dengan profil yang SAMA (chrome_real_session)
+        p_chr = subprocess.Popen(
+            [
+                chrome_exe,
+                f"--user-data-dir={PROFILE_FOLDER}",
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+                "--disable-gpu",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--window-size=1280,720",
+                "--window-position=0,0",
+                "https://accounts.google.com/",
+            ],
+            env=env_vnc,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        procs.append(p_chr)
+        time.sleep(1.5)
+
+        # 4. x11vnc
+        vnc_cmd = ["x11vnc", "-display", ":99", "-forever", "-shared", "-rfbport", "5900"]
+        vnc_pass = os.environ.get("VNC_PASS", "").strip()
+        if vnc_pass:
+            subprocess.run(["x11vnc", "-storepasswd", vnc_pass, "/tmp/vncpass"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            vnc_cmd.extend(["-rfbauth", "/tmp/vncpass"])
+        else:
+            vnc_cmd.append("-nopass")
+        p_vnc = subprocess.Popen(vnc_cmd, env=env_vnc, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        procs.append(p_vnc)
+        time.sleep(0.6)
+
+        # 5. websockify + noVNC di port 6080
+        p_ws = subprocess.Popen(
+            ["websockify", "--web", "/usr/share/novnc", str(novnc_port), "localhost:5900"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        procs.append(p_ws)
+        time.sleep(0.8)
+
+        GOOGLE_LOGIN_STATE["procs"] = procs
+        GOOGLE_LOGIN_STATE["active"] = True
+        GOOGLE_LOGIN_STATE["mode"] = "novnc"
+
+        return jsonify({
+            "ok": True,
+            "active": True,
+            "mode": "novnc",
+            "novnc_port": novnc_port,
+            "message": f"Mode Login Google aktif! Buka port {novnc_port} untuk login akun Google, lalu matikan toggle setelah selesai.",
+        })
+    except Exception as e:
+        GOOGLE_LOGIN_STATE["procs"] = procs
+        _stop_google_login_procs()
+        return jsonify({"ok": False, "error": f"Gagal memulai mode login Google (noVNC): {e}"}), 500
 
 
 @app.route("/api/templates", methods=["GET"])

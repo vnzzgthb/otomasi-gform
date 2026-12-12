@@ -427,6 +427,23 @@
                     <input type="checkbox" class="row-cb" id="setScreenshotErr" checked />
                   </div>
 
+                  <div class="setting-row">
+                    <div class="sr-info">
+                      <h4>Mode Login Google Manual</h4>
+                      <p>Aktifkan untuk login akun Google (membuka noVNC di Linux/Armbian/Docker atau Chrome di Windows). Matikan kembali setelah selesai login agar Chrome CDP aktif.</p>
+                    </div>
+                    <input type="checkbox" class="row-cb" id="tglGoogleLogin" onchange="toggleGoogleLoginUI(this)" />
+                  </div>
+
+                  <div id="googleLoginBox" style="display:none;margin-bottom:12px;padding:12px 14px;border-radius:14px;background:var(--primary-l);border:1px solid var(--border2);">
+                    <div id="googleLoginInfo" style="font-size:12.5px;color:var(--text);font-weight:600;margin-bottom:8px;">
+                      Mode Login Google sedang aktif.
+                    </div>
+                    <a id="btnOpenNoVnc" href="#" target="_blank" rel="noopener" class="btn btn-primary btn-sm" style="display:none;text-decoration:none;">
+                      <i class="fas fa-arrow-up-right-from-square"></i> Buka Layar Login Google (noVNC)
+                    </a>
+                  </div>
+
                   <div class="btn-row">
                     <button type="button" class="btn btn-primary btn-sm" id="btnSaveSettings" onclick="saveSettingsUI()">
                       <i class="fas fa-floppy-disk"></i> Simpan Pengaturan
@@ -1472,8 +1489,63 @@
 
         const isAdmin = !!data.is_admin;
         document.getElementById("btnSaveSettings").disabled = !isAdmin;
+        document.getElementById("tglGoogleLogin").disabled = !isAdmin;
         document.getElementById("userMgmtSection").style.display = isAdmin ? "block" : "none";
+        loadGoogleLoginStatus();
       } catch (e) {}
+    }
+
+    async function loadGoogleLoginStatus() {
+      try {
+        const res = await fetch("/api/google-login/status");
+        const data = await res.json();
+        if (!data.ok) return;
+        const cb = document.getElementById("tglGoogleLogin");
+        const box = document.getElementById("googleLoginBox");
+        const info = document.getElementById("googleLoginInfo");
+        const link = document.getElementById("btnOpenNoVnc");
+        if (cb) cb.checked = !!data.active;
+        if (box) box.style.display = data.active ? "block" : "none";
+        if (data.active && data.mode === "novnc") {
+          const port = data.novnc_port || 6080;
+          const vncUrl = `${window.location.protocol}//${window.location.hostname}:${port}/vnc.html?autoconnect=1&resize=scale`;
+          info.textContent = `Mode Login Google (noVNC) aktif di port ${port}. Klik tombol di bawah untuk login, lalu matikan toggle setelah selesai.`;
+          link.href = vncUrl;
+          link.style.display = "inline-flex";
+        } else if (data.active) {
+          info.textContent = "Halaman login Google sudah dibuka di jendela Chrome. Selesaikan login lalu matikan toggle ini.";
+          link.style.display = "none";
+        }
+      } catch (e) {}
+    }
+
+    async function toggleGoogleLoginUI(cb) {
+      const enable = cb.checked;
+      cb.disabled = true;
+      showPopup(enable ? "Mengaktifkan Mode Login Google..." : "Mematikan Mode Login & menyalakan Chrome CDP...", "ok");
+      try {
+        const res = await fetch("/api/google-login/toggle", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enable })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          cb.checked = !enable;
+          showPopup(data.error || "Gagal mengubah mode login Google.", "err");
+          appendLog(`[LOGIN GOOGLE ERROR] ${data.error || "Gagal"}`, "log-err");
+        } else {
+          showPopup(data.message || "Status mode login Google diperbarui.", "ok");
+          appendLog(`[LOGIN GOOGLE] ${data.message}`, "log-info");
+        }
+      } catch (e) {
+        cb.checked = !enable;
+        showPopup("Gagal menghubungi server.", "err");
+      } finally {
+        cb.disabled = false;
+        loadGoogleLoginStatus();
+        checkChromeStatus(false);
+      }
     }
 
     async function saveSettingsUI() {
