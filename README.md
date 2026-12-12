@@ -51,29 +51,33 @@ chmod +x install.sh
 - Membuat/memperbaiki virtual environment `.venv` dan menginstall seluruh `requirements.txt`.
 - Mengunduh Playwright Chromium jika browser sistem tidak ditemukan.
 - Membuat file `.env` dengan `SECRET_KEY` acak serta memberikan izin eksekusi (`chmod +x`) ke semua skrip.
+- **Auto-Start Otomatis (`systemd`):** Pada Linux (Ubuntu/Debian/Armbian), otomatis mendaftarkan & mengaktifkan service `otomasi-gform.service` agar aplikasi + Chrome CDP langsung menyala setiap kali device/STB dihidupkan atau restart.
 
-### Menjalankan di Linux / Armbian / macOS
+### Mengelola Layanan Auto-Start di Linux / Armbian
 
-- **Mode interaktif (foreground):**
+Setelah `./install.sh` selesai, aplikasi sudah berjalan otomatis di background:
+
+- **Cek status & log:**
   ```bash
-  ./start.sh
+  sudo systemctl status otomasi-gform
+  tail -n 20 ~/otomasi-gform/app.log
   ```
-- **Mode background (tetap hidup setelah terminal SSH ditutup):**
+- **Restart / Stop / Matikan auto-start:**
   ```bash
-  nohup ./start.sh > app.log 2>&1 &
-  tail -n 20 app.log
+  sudo systemctl restart otomasi-gform
+  sudo systemctl stop otomasi-gform
+  sudo systemctl disable otomasi-gform
   ```
-- **Menghentikan server background:**
-  ```bash
-  pkill -f "app.py" || true
-  ```
-- **Mengupdate dari GitHub di kemudian hari:**
+- **Update dari GitHub di kemudian hari:**
   ```bash
   cd ~/otomasi-gform
-  pkill -f "app.py" || true
   git pull origin main
   chmod +x install.sh start.sh start-cloudflare.sh docker-entrypoint.sh
-  nohup ./start.sh > app.log 2>&1 &
+  sudo systemctl restart otomasi-gform
+  ```
+- **Menjalankan manual (tanpa systemd / di macOS):**
+  ```bash
+  ./start.sh
   ```
 
 ---

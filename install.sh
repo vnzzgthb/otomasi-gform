@@ -118,10 +118,61 @@ fi
 
 chmod +x install.sh start.sh start-cloudflare.sh docker-entrypoint.sh 2>/dev/null || true
 
+# [6/6] Daftarkan auto-start systemd di Linux (Ubuntu/Debian/Armbian) agar otomatis jalan saat device dinyalakan
+if [ "$(uname -s)" = "Linux" ] && command -v systemctl >/dev/null 2>&1 && [ -d "/run/systemd/system" ]; then
+  echo "[6/6] Mengaktifkan auto-start systemd (otomasi-gform.service)..."
+  APP_DIR="$(pwd)"
+  SERVICE_USER="${SUDO_USER:-$(id -un)}"
+  SERVICE_GROUP="$(id -gn "$SERVICE_USER")"
+  USER_HOME="$(getent passwd "$SERVICE_USER" | cut -d: -f6)"
+  [ -z "$USER_HOME" ] && USER_HOME="$HOME"
+
+  SERVICE_TMP="$(mktemp)"
+  cat > "$SERVICE_TMP" <<EOF
+[Unit]
+Description=Otomasi Google Form (Chrome CDP + Flask)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=${SERVICE_USER}
+Group=${SERVICE_GROUP}
+WorkingDirectory=${APP_DIR}
+Environment=HOME=${USER_HOME}
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/bin/bash ${APP_DIR}/start.sh
+Restart=always
+RestartSec=5
+KillMode=control-group
+StandardOutput=append:${APP_DIR}/app.log
+StandardError=append:${APP_DIR}/app.log
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+  if run_as_root cp "$SERVICE_TMP" /etc/systemd/system/otomasi-gform.service; then
+    rm -f "$SERVICE_TMP"
+    # Hentikan instance manual lama agar tidak bentrok port 5000
+    pkill -f "app.py" 2>/dev/null || true
+    sleep 1
+    run_as_root systemctl daemon-reload
+    run_as_root systemctl enable otomasi-gform.service >/dev/null 2>&1 || true
+    run_as_root systemctl restart otomasi-gform.service || true
+    echo "      Auto-start aktif! Aplikasi otomatis menyala setiap device reboot."
+  else
+    rm -f "$SERVICE_TMP"
+    echo "      [INFO] Lewati auto-start systemd (butuh akses sudo/root)."
+  fi
+fi
+
 echo ""
 echo "============================================================"
 echo "  [SELESAI] Instalasi 100% berhasil!"
-echo "  1. Jalankan normal          : ./start.sh"
-echo "  2. Jalankan + Cloudflare    : ./start-cloudflare.sh"
-echo "  3. Login Google langsung di : Menu kiri 'Login Google'"
+echo "  1. Cek status auto-start    : sudo systemctl status otomasi-gform"
+echo "  2. Restart aplikasi         : sudo systemctl restart otomasi-gform"
+echo "  3. Jalankan manual          : ./start.sh"
+echo "  4. Jalankan + Cloudflare    : ./start-cloudflare.sh"
+echo "  5. Login Google langsung di : Menu kiri 'Login Google'"
 echo "============================================================"
