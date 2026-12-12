@@ -3,6 +3,14 @@ set -e
 
 cd "$(dirname "$0")"
 
+# Muat konfigurasi dari .env jika ada
+if [ -f ".env" ]; then
+  set -a
+  # shellcheck disable=SC1091
+  . ./.env
+  set +a
+fi
+
 HOST="${HOST:-127.0.0.1}"
 PORT="${PORT:-5000}"
 CDP_PORT="${CDP_PORT:-9222}"
@@ -30,6 +38,14 @@ if [ -z "$CHROME_BIN" ]; then
   done
 fi
 
+# Fallback: cari Chromium bawaan hasil `playwright install chromium`
+if [ -z "$CHROME_BIN" ] && [ -d "$HOME/.cache/ms-playwright" ]; then
+  PW_CHROME="$(find "$HOME/.cache/ms-playwright" -maxdepth 4 -type f -name "chrome" 2>/dev/null | head -n 1 || true)"
+  if [ -n "$PW_CHROME" ] && [ -x "$PW_CHROME" ]; then
+    CHROME_BIN="$PW_CHROME"
+  fi
+fi
+
 CHROME_PID=""
 cleanup() {
   if [ -n "$CHROME_PID" ] && kill -0 "$CHROME_PID" 2>/dev/null; then
@@ -40,6 +56,7 @@ trap cleanup EXIT INT TERM
 
 echo "[1/3] Menyiapkan Google Chrome / Chromium CDP di port ${CDP_PORT}..."
 if [ -n "$CHROME_BIN" ]; then
+  echo "      Browser: ${CHROME_BIN}"
   CHROME_ARGS=(
     "--remote-debugging-port=${CDP_PORT}"
     "--remote-allow-origins=*"
@@ -67,17 +84,17 @@ if [ -n "$CHROME_BIN" ]; then
   done
 else
   echo "[PERINGATAN] Google Chrome / Chromium tidak ditemukan."
-  echo "             Install chromium/google-chrome atau set CHROME_PATH di .env."
+  echo "             Install dengan: sudo apt update && sudo apt install -y chromium"
+  echo "             Atau set CHROME_PATH di file .env."
 fi
 
 echo "[2/3] Menjalankan server Flask di http://${HOST}:${PORT} ..."
 HOST="$HOST" PORT="$PORT" CDP_PORT="$CDP_PORT" "$PYTHON_BIN" app.py &
 FLASK_PID=$!
 
-# Tunggu Flask siap, lalu buka browser jika ada desktop GUI
 for _ in $(seq 1 15); do
   if curl -fsS "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1; then
-    echo "[3/3] Server siap di http://127.0.0.1:${PORT}"
+    echo "[3/3] Server siap di http://${HOST}:${PORT}"
     if [ "$(uname -s)" = "Darwin" ] && [ -n "$CHROME_BIN" ]; then
       open "http://127.0.0.1:${PORT}" >/dev/null 2>&1 || true
     elif [ "$(uname -s)" = "Linux" ] && [ -n "${DISPLAY:-}" ] && command -v xdg-open >/dev/null 2>&1; then

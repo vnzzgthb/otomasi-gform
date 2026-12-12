@@ -2,169 +2,208 @@
 
 Aplikasi web lokal & self-hosted untuk mengisi dan mengirim **Google Form** secara otomatis dari file **Excel (`.xlsx` / `.xls`)** menggunakan **Google Chrome / Chromium (CDP)** dan **Playwright**.
 
-Mendukung **Windows**, **macOS**, **Linux Desktop/Server**, serta **Docker & Docker Compose** (termasuk `amd64` & `arm64` seperti VPS, Raspberry Pi, dan STB/CasaOS) lengkap dengan **noVNC** untuk login akun Google di Docker.
+Mendukung **Windows**, **Linux (Ubuntu / Debian / Armbian)**, **macOS**, serta **Docker & Docker Compose** (`amd64` & `arm64`: VPS, Raspberry Pi, STB, CasaOS), lengkap dengan **Halaman Login (ID & Password + Multi-User)** dan integrasi **Cloudflare Tunnel + Zero Trust Access**.
 
 ---
 
 ## Fitur Utama
 
-- **Manajemen Template Mapping + Export/Import JSON:** Simpan, ubah, hapus, export, dan import konfigurasi mapping Google Form (Link Form, slide maksimal, `entry.xxxx` & kolom Excel) secara lokal.
-- **Auto-Scan Field Google Form:** Deteksi otomatis daftar pertanyaan, `entry.xxxx`, tipe field, dan nomor slide langsung dari link Google Form, serta auto-match ke kolom Excel.
-- **Progress Live, Jeda (Pause) & Ulangi Baris Gagal:** Eksekusi berjalan di background dengan progress bar real-time (aman dari timeout Cloudflare Tunnel), tombol Jeda/Lanjutkan, pilihan rentang/centang baris, serta tombol 1-klik **Ulangi Gagal**.
-- **Validasi Pra-Eksekusi (Pre-Check):** Cek kelengkapan link, status Chrome CDP, kecocokan kolom Excel, dan ketersediaan file di folder `foto/` sebelum menjalankan eksekusi.
-- **Galeri Foto (Batch Upload via Web UI):** Unggah banyak file/foto sekaligus langsung dari browser ke folder `foto/` — sangat praktis saat berjalan di Linux/Docker.
-- **Riwayat Sesi & Screenshot Error Otomatis:** Simpan riwayat setiap eksekusi lengkap dengan unduh CSV per sesi dan tangkapan layar otomatis jika ada baris yang gagal.
-- **Multi-User & Role (Admin / Operator):** Halaman login ID & Password dengan manajemen akun tambahan langsung dari menu **Pengaturan & User**.
-- **Dukungan Lengkap Tipe Pertanyaan Google Form:**
+- **Auto-Scan Field Google Form:** Tempel link Google Form lalu klik **Scan** untuk mendeteksi otomatis seluruh pertanyaan per slide, `entry.xxxx`, tipe field, dan mencocokkan ke kolom Excel.
+- **Dukungan Lengkap 12 Tipe Pertanyaan Google Form:**
   - Jawaban singkat (`short_text`) & Paragraf (`paragraph`)
   - Pilihan ganda (`radio`), Kotak centang (`checkbox`), Drop-down (`dropdown`)
   - Upload file / foto (`file`) — otomatis membaca dari folder `foto/` atau path absolut
   - Tanggal (`date`) & Waktu (`time`)
   - Skala linier (`linear_scale`) & Peringkat (`rating`)
   - Kisi pilihan ganda (`grid_radio`) & Petak kotak centang (`grid_checkbox`)
-- **Multi-Slide Otomatis:** Otomatis menekan tombol *Berikutnya / Next* antar halaman hingga tombol *Kirim / Submit* dan memverifikasi halaman konfirmasi sukses Google Form.
-- **Terhubung ke Chrome/Chromium CDP (Port 9222):** Mendukung Google Form publik maupun Google Form yang mewajibkan login akun Google (misalnya form dengan fitur Upload File).
-- **Antarmuka Modern (Frosted Aqua-Teal Glassmorphism):** Mendukung **Light Mode & Dark Mode**, halaman **Login (ID & Password)**, indikator status Chrome CDP live, pratinjau tabel, log layar, serta ekspor log ke **CSV**.
-- **Privasi Aman untuk Publik:** Repository ini **tidak menyertakan template bawaan, data Excel, foto, maupun sesi login Chrome**. Semua file pribadi otomatis diabaikan oleh `.gitignore`.
+- **Multi-Slide & Kosongkan Draf Otomatis:** Otomatis mengosongkan draf tersimpan, berpindah antar halaman (*Berikutnya / Next*), hingga tombol *Kirim / Submit* dan verifikasi halaman sukses.
+- **Progress Real-Time, Jeda (Pause) & Ulangi Gagal:** Pantau progress live baris demi baris, jeda/lanjutkan eksekusi kapan saja, pilih rentang/centang baris tertentu, serta tombol 1-klik **Ulangi Gagal**.
+- **Validasi Pra-Eksekusi (Pre-Check):** Cek link form, status Chrome CDP, kolom Excel, dan ketersediaan file foto sebelum eksekusi dimulai.
+- **Galeri Foto (Batch Upload via Browser):** Unggah banyak foto sekaligus langsung dari dashboard ke folder `foto/`.
+- **Manajemen Template + Export/Import JSON:** Simpan banyak template mapping lokal dan pindahkan antar perangkat dengan mudah.
+- **Riwayat Sesi & Screenshot Error Otomatis:** Simpan riwayat hingga 100 sesi, unduh log CSV per sesi, serta tangkapan layar otomatis saat ada baris yang gagal.
+- **Keamanan & Privasi:** Halaman login **ID & Password** dengan manajemen **Multi-User (Admin/Operator)**. Template bawaan dikosongkan dan seluruh data pribadi otomatis diabaikan oleh `.gitignore`.
 
 ---
 
-## Prasyarat
+## Pilih Metode Instalasi
 
-- **Instalasi Lokal (Windows / macOS / Linux):**
-  - **Python 3.10+** — [Download Python](https://www.python.org/downloads/) *(Windows: centang "Add Python to PATH")*
-  - **Google Chrome** atau **Chromium**
-- **Instalasi Docker (Linux Server / VPS / STB / macOS / Windows):**
-  - **Docker** & **Docker Compose** (tidak perlu install Python atau Chrome di host)
+| Lingkungan | Rekomendasi Cara Install |
+| :--- | :--- |
+| **PC / Laptop Windows** | [1. Install di Windows](#1-install-di-windows-lokal) (`install.bat` → `run.bat`) |
+| **Linux Desktop / Armbian / Ubuntu / Debian** | [2. Install di Linux / Armbian](#2-install-di-linux-ubuntu--debian--armbian) (`install.sh` → `start.sh`) |
+| **macOS** | [3. Install di macOS](#3-install-di-macos) (`install.sh` → `start.sh`) |
+| **VPS / STB / CasaOS / Server 24 Jam** | [4. Install dengan Docker Compose](#4-install-dengan-docker--docker-compose-direkomendasikan-untuk-server--armbian--casaos) *(paling mudah & auto-restart)* |
+| **Akses Online Aman via Domain Sendiri** | [5. Hubungkan ke Cloudflare Tunnel & Zero Trust](#5-menghubungkan-ke-cloudflare-tunnel--zero-trust-access) |
 
 ---
 
-## Cara Install & Jalankan
+## 1. Install di Windows (Lokal)
 
-### 1. Windows (Local)
+### Prasyarat
+1. **Python 3.10+** — download di [python.org/downloads](https://www.python.org/downloads/) *(saat install, **wajib centang "Add Python to PATH"**)*.
+2. **Google Chrome Desktop**.
 
+### Langkah Instalasi
 ```powershell
 # 1. Clone repository
-git clone https://github.com/<USERNAME>/<NAMA-REPO>.git
-cd <NAMA-REPO>
+git clone https://github.com/vnzzgthb/otomasi-gform.git
+cd otomasi-gform
 
 # 2. Jalankan installer otomatis (membuat .venv & install semua library)
 .\install.bat
 ```
 
-Setelah selesai, klik 2x file **`run.bat`** (atau jalankan `.\run.bat` di terminal).
+### Cara Menjalankan
+Klik 2x file **`run.bat`** (atau jalankan `.\run.bat` di PowerShell).
+- Google Chrome akan terbuka otomatis dengan debugging port `9222`.
+- Dashboard akan terbuka otomatis di **http://127.0.0.1:5000**.
+- Jika Google Form Anda membutuhkan login Google (misal ada Upload File), login akun Google sekali saja di jendela Chrome yang terbuka.
+
+---
+
+## 2. Install di Linux (Ubuntu / Debian / Armbian)
+
+### Langkah 1 — Install Paket Sistem
+```bash
+sudo apt update
+sudo apt install -y git python3 python3-venv python3-pip curl chromium
+```
+*(Jika paket `chromium` tidak tersedia di distro Anda, coba `sudo apt install -y chromium-browser` — atau biarkan `install.sh` mengunduh Chromium via Playwright.)*
+
+### Langkah 2 — Clone & Install Aplikasi
+```bash
+git clone https://github.com/vnzzgthb/otomasi-gform.git
+cd otomasi-gform
+
+chmod +x install.sh start.sh start-cloudflare.sh
+./install.sh
+```
+
+### Langkah 3 — Atur `.env` (Opsional untuk Akses dari PC/HP di Jaringan Lokal)
+```bash
+cp .env.example .env
+```
+Edit `.env` (`nano .env`):
+- Ubah `HOST=0.0.0.0` agar bisa dibuka dari PC/HP lain lewat `http://<IP-LINUX>:5000`.
+- Ubah `APP_USER` & `APP_PASS` sesuai ID dan password yang Anda inginkan.
+
+### Langkah 4 — Jalankan Aplikasi
+```bash
+./start.sh
+```
+- `start.sh` otomatis membaca `.env`, mendeteksi Chromium sistem maupun Chromium bawaan Playwright, serta menjalankan mode `--headless=new` secara otomatis jika Linux tanpa GUI/monitor.
+- Buka dashboard di browser: **http://127.0.0.1:5000** (atau `http://<IP-LINUX>:5000`).
+
+> **Catatan Linux Server Tanpa GUI:** Jika Google Form Anda membutuhkan **login akun Google (Upload File)**, gunakan **Metode 4 (Docker Compose + noVNC)** di bawah ini agar Anda bisa login Google lewat browser.
+
+---
+
+## 3. Install di macOS
+
+### Prasyarat
+- **Python 3.10+** (`brew install python`) dan **Google Chrome**.
+
+### Langkah Instalasi & Jalankan
+```bash
+git clone https://github.com/vnzzgthb/otomasi-gform.git
+cd otomasi-gform
+
+chmod +x install.sh start.sh start-cloudflare.sh
+./install.sh
+./start.sh
+```
 Dashboard akan terbuka otomatis di **http://127.0.0.1:5000**.
 
 ---
 
-### 2. Linux & macOS (Local)
+## 4. Install dengan Docker & Docker Compose (Direkomendasikan untuk Server / Armbian / CasaOS)
 
-Pastikan `google-chrome` atau `chromium` sudah terinstall (contoh di Ubuntu/Debian: `sudo apt update && sudo apt install -y python3-venv chromium curl`).
+Tidak perlu install Python atau Chromium secara manual — image Docker sudah mencakup **Python 3.12**, **Chromium (`amd64` & `arm64`)**, **Xvfb**, **Gunicorn**, serta **noVNC** untuk login akun Google.
 
+### Langkah 1 — Clone & Siapkan `.env`
 ```bash
-# 1. Clone repository
-git clone https://github.com/<USERNAME>/<NAMA-REPO>.git
-cd <NAMA-REPO>
+git clone https://github.com/vnzzgthb/otomasi-gform.git
+cd otomasi-gform
 
-# 2. Jalankan installer otomatis
-chmod +x install.sh start.sh
-./install.sh
-
-# 3. Jalankan aplikasi (otomatis mendeteksi GUI Desktop atau Linux Headless)
-./start.sh
+cp .env.example .env
+nano .env
 ```
+Sesuaikan `APP_USER` dan `APP_PASS` di `.env` (default: `admin` / `gform123`).
 
-Akses dashboard melalui browser di: **http://127.0.0.1:5000**
-
-> **Catatan Linux Server (Headless tanpa GUI):** `./start.sh` otomatis menjalankan Chromium dengan `--headless=new` dan `--remote-debugging-port=9222`. Jika form Anda membutuhkan login akun Google, gunakan metode **Docker + noVNC** di bawah ini agar Anda bisa login Google lewat browser.
-
----
-
-### 3. Docker & Docker Compose (Direkomendasikan untuk VPS / Linux Server / CasaOS)
-
-Image Docker sudah mencakup **Python 3.12**, **Chromium (mendukung `amd64` & `arm64`)**, **Xvfb**, **Gunicorn**, serta **noVNC** untuk login akun Google.
-
+### Langkah 2 — Build & Jalankan di Background
 ```bash
-# 1. Clone repository
-git clone https://github.com/<USERNAME>/<NAMA-REPO>.git
-cd <NAMA-REPO>
-
-# 2. Build dan jalankan container di background
 docker compose up -d --build
 ```
+Akses dashboard di: **http://<IP-SERVER>:5000**
 
-Akses dashboard di: **http://IP-SERVER:5000**
-
-Data tetap aman saat container di-restart karena folder berikut di-mount sebagai volume persisten:
-- `./data` → `templates_gform.json` (template tersimpan)
-- `./uploads` → file Excel aktif & log CSV
-- `./foto` → folder foto/file untuk pertanyaan Upload File
-- `./chrome_real_session` → sesi login Google Chromium
-
-#### Login Akun Google di Docker (jika Google Form mewajibkan Login / Upload File)
-
+Cek log container kapan saja:
 ```bash
-# 1. Hentikan dulu container utama agar profil Chrome tidak bentrok
+docker compose logs -f
+```
+
+Folder data yang otomatis persisten (aman saat restart/update):
+- `./data` → `templates_gform.json`, `users.json`, `settings.json`, `run_history.json`
+- `./uploads` → file Excel aktif, log CSV per sesi, dan screenshot error
+- `./foto` → file foto untuk pertanyaan Upload File
+- `./chrome_real_session` → sesi login akun Google Chromium
+
+### Langkah 3 — Login Akun Google di Docker (Wajib jika Form Ada Upload File / Butuh Login)
+```bash
+# 1. Hentikan container utama sementara agar profil Chrome tidak bentrok
 docker compose stop otomasi-gform
 
 # 2. Jalankan mode login noVNC (port 6080)
 docker compose --profile login up
 ```
-
-1. Buka browser di PC/HP Anda: **`http://<IP-SERVER>:6080/vnc.html`**
-2. Klik **Connect**, lalu login ke akun Google Anda di jendela Chromium yang tampil.
-3. Setelah login selesai, tekan **`Ctrl + C`** di terminal untuk menghentikan container login.
+1. Buka di browser PC/HP Anda: **`http://<IP-SERVER>:6080/vnc.html`**
+2. Klik **Connect**, lalu login ke akun Google Anda di jendela Chromium yang muncul.
+3. Setelah login selesai, tekan **`Ctrl + C`** di terminal.
 4. Hidupkan kembali container utama:
    ```bash
    docker compose up -d
    ```
-Sesi login Google Anda kini aktif dan tersimpan permanen di `./chrome_real_session/`.
+Sesi login Google kini tersimpan permanen di `./chrome_real_session/`.
 
-> **Keamanan:** Jika server terbuka ke jaringan publik, aktifkan `VNC_PASS` di `docker-compose.yml` sebelum menjalankan `--profile login up`, dan matikan segera container `login` setelah selesai login.
+> **Keamanan:** Jika server terbuka ke publik, aktifkan `VNC_PASS` di `docker-compose.yml` saat menggunakan `--profile login up`, dan pastikan container `login` dimatikan setelah selesai login.
 
 ---
 
-### 4. Menghubungkan ke Cloudflare Tunnel & Zero Trust Access
+## 5. Menghubungkan ke Cloudflare Tunnel & Zero Trust Access
 
-Aplikasi ini menggunakan browser Chromium/Chrome lokal, sehingga **tidak bisa di-deploy ke Cloudflare Pages/Workers** (serverless). Cara resminya adalah memakai **Cloudflare Tunnel (`cloudflared`)** dan melindunginya dengan **Cloudflare Zero Trust Access** agar hanya email/akun tertentu yang bisa membuka dashboard.
+Agar dashboard bisa diakses dari mana saja melalui domain Anda sendiri (`https://gform.domainanda.com`) tanpa membuka port router/IP publik dan terlindungi autentikasi **Cloudflare Zero Trust**:
 
-#### Langkah 1 — Buat Tunnel di Cloudflare Zero Trust
-1. Buka **Cloudflare Zero Trust Dashboard** (`one.dash.cloudflare.com`).
-2. Masuk ke menu **Networks** → **Tunnels** → klik **Create a tunnel** → pilih **Cloudflared**.
+### Langkah 1 — Buat Tunnel di Cloudflare Zero Trust
+1. Buka **Cloudflare Zero Trust Dashboard** (`https://one.dash.cloudflare.com`).
+2. Masuk ke **Networks** → **Tunnels** → **Create a tunnel** → pilih **Cloudflared**.
 3. Beri nama tunnel (misal: `otomasi-gform`) lalu **salin Tunnel Token** (`eyJhIjoi...`).
 4. Pada tab **Public Hostname**, tambahkan rute:
    - **Subdomain / Domain:** misal `gform.domainanda.com`
    - **Service Type:** `HTTP`
    - **URL:**
-     - Jika jalankan lokal di Windows / Linux / macOS: `127.0.0.1:5000`
-     - Jika jalankan via Docker Compose: `otomasi-gform:5000`
+     - Jika jalankan via **Docker Compose**: `otomasi-gform:5000`
+     - Jika jalankan lokal di **Windows / Linux / macOS**: `127.0.0.1:5000`
 
-#### Langkah 2 — Pasang Proteksi Cloudflare Zero Trust Access (Wajib agar Aman!)
+### Langkah 2 — Pasang Proteksi Zero Trust Access
 1. Di dashboard **Cloudflare Zero Trust**, buka **Access** → **Applications** → **Add an application** → pilih **Self-hosted**.
-2. Isi **Application name** (misal: `Otomasi GForm`) dan **Application domain** sesuai hostname di atas (`gform.domainanda.com`).
-3. Tambahkan **Policy** (contoh: Action `Allow`, Rule `Emails` → masukkan alamat email Anda/tim yang diizinkan mengakses via OTP Email atau Google Login).
-4. Simpan aplikasi. Sekarang setiap orang yang membuka `https://gform.domainanda.com` wajib lolos verifikasi **Cloudflare Zero Trust** terlebih dahulu.
+2. Isi domain `gform.domainanda.com`.
+3. Tambahkan Policy **Allow** → Rule **Emails** → masukkan daftar email yang diizinkan mengakses (verifikasi OTP Email / Google Login).
 
-#### Langkah 3 — Isi Token di `.env` & Jalankan
-Salin `.env.example` menjadi `.env`, lalu isi `CLOUDFLARE_TUNNEL_TOKEN`:
+### Langkah 3 — Masukkan Token ke `.env` & Jalankan
+Tambahkan token ke file `.env`:
 ```env
 PORT=5000
 CLOUDFLARE_TUNNEL_TOKEN=eyJhIjoi...
 ```
-
-Lalu jalankan sesuai platform Anda:
-- **Docker Compose (VPS / Linux Server / CasaOS):**
+Lalu jalankan sesuai sistem Anda:
+- **Docker Compose (VPS / Armbian / CasaOS):**
   ```bash
   docker compose --profile cloudflare up -d --build
   ```
-- **Windows:** klik 2x **`start-cloudflare.bat`** *(install `cloudflared` sekali saja lewat PowerShell: `winget install --id Cloudflare.cloudflared`)*.
-- **Linux / macOS:**
-  ```bash
-  chmod +x start-cloudflare.sh
-  ./start-cloudflare.sh
-  ```
+- **Windows:** install `cloudflared` sekali (`winget install --id Cloudflare.cloudflared`), lalu klik 2x **`start-cloudflare.bat`**.
+- **Linux / macOS:** install `cloudflared`, lalu jalankan `./start-cloudflare.sh`.
 
-Endpoint monitoring/healthcheck tersedia di `GET /api/health`.
+Endpoint healthcheck tersedia di `GET /api/health`.
 
 ---
 
@@ -174,67 +213,69 @@ Secara default, halaman login aktif saat aplikasi dibuka:
 - **ID / Username default:** `admin`
 - **Password default:** `gform123`
 
-Untuk mengganti ID & Password (atau menonaktifkan login), salin `.env.example` menjadi `.env` lalu ubah nilainya:
+Ubah melalui file `.env`:
 ```env
 AUTH_ENABLED=true
 APP_USER=admin
 APP_PASS=GantiDenganPasswordKuat123!
 ```
-*(Set `AUTH_ENABLED=false` jika ingin langsung masuk ke dashboard tanpa halaman login.)*
+*(Admin juga dapat menambah akun tambahan dengan role **Admin** atau **Operator** langsung dari menu **Pengaturan & User** di dashboard. Set `AUTH_ENABLED=false` jika ingin menonaktifkan halaman login.)*
 
 ---
 
-## Cara Menggunakan
+## Cara Menggunakan Aplikasi
 
-1. **Buat Template Baru:**
-   - Pada kartu **1. Template Form**, klik **+ Baru**, isi **Nama Template** dan **Slide Maks**.
-   - Masukkan **Link Google Form** pada kartu **2. Target Form, Excel & Eksekusi**.
-2. **Upload File Excel:**
-   - Pilih file `.xlsx` atau `.xls` Anda. Daftar kolom Excel otomatis tampil di dropdown mapping.
-   - Untuk kolom **Upload file**, letakkan file foto/dokumen di folder `foto/` lalu tuliskan nama filenya di Excel (contoh: `berkas1.jpg`), atau tulis path lengkap file.
-3. **Atur Mapping Field (`entry.xxxx`):**
-   - Klik **+ Tambah Field**, atur **Slide**, **Entry ID**, **Tipe Field**, dan **Kolom Excel**, lalu klik **Simpan**.
+1. **Buat Template & Scan Form:**
+   - Klik **+ Baru** pada kartu **1. Template Form**, isi nama template.
+   - Tempel **Link Google Form** pada kartu **2. Target Form, Excel & Eksekusi**, lalu klik **Scan** untuk mendeteksi otomatis seluruh field (`entry.xxxx`, tipe pertanyaan, & slide).
+2. **Upload Excel & Foto:**
+   - Unggah file `.xlsx` / `.xls` Anda.
+   - Jika form memiliki pertanyaan **Upload file**, unggah semua foto sekaligus lewat menu **Galeri Foto** di sidebar (atau salin manual ke folder `foto/`), lalu tulis nama filenya di kolom Excel.
+3. **Simpan Template & Pre-Check:**
+   - Pastikan setiap field sudah terpetakan ke kolom Excel yang benar, klik **Simpan**.
+   - Klik **Pre-Check** untuk memvalidasi kelengkapan link, kolom Excel, file foto, dan koneksi Chrome CDP.
 4. **Eksekusi:**
-   - Pastikan indikator kiri bawah menunjukkan **Chrome CDP :9222 Aktif**.
-   - Klik **Eksekusi Semua Baris**.
-
-### Cara Mendapatkan Entry ID Google Form (`entry.xxxx`)
-1. Buka Google Form di browser → klik menu titik tiga (⋮) → **Dapatkan link yang sudah terisi (Get pre-filled link)**.
-2. Isi contoh jawaban di setiap pertanyaan → klik **Dapatkan link (Get link)**.
-3. Salin link tersebut; kode `entry.123456789` terlihat langsung di parameter URL-nya.
+   - Klik **Eksekusi Semua Baris** (atau centang/pilih rentang baris tertentu lalu klik **Eksekusi Terpilih**).
+   - Gunakan tombol **Jeda** untuk menjeda/melanjutkan sementara. Jika ada baris gagal, klik **Lihat** untuk melihat screenshot error, lalu klik **Ulangi Gagal** untuk mengulang hanya baris yang gagal.
 
 ---
 
-## Struktur Folder
+## Cara Update ke Versi Terbaru dari GitHub
 
-```text
-.
-├── app.py                  # Server Flask & mesin otomasi Playwright CDP
-├── templates/
-│   └── index.html          # Antarmuka web (Frosted Aqua-Teal Glassmorphism)
-├── static/
-│   └── styles.css          # Stylesheet Light & Dark Mode
-├── uploads/                # File Excel aktif & log CSV (diabaikan oleh git)
-├── foto/                   # Folder lampiran foto/file upload (diabaikan oleh git)
-├── requirements.txt        # Daftar library Python
-├── install.bat / run.bat   # Installer & launcher Windows
-├── install.sh / start.sh   # Installer & launcher Linux / macOS
-├── start-cloudflare.bat    # Launcher Windows + Cloudflare Tunnel
-├── start-cloudflare.sh     # Launcher Linux/macOS + Cloudflare Tunnel
-├── Dockerfile              # Multi-arch Docker image (amd64 & arm64)
-├── docker-compose.yml      # Service utama + profile login noVNC
-├── docker-entrypoint.sh    # Entrypoint Xvfb + Chromium CDP + Gunicorn / noVNC
-├── .dockerignore           # Optimasi build Docker
-├── .env.example            # Contoh konfigurasi port/path opsional
-├── .gitattributes          # Menjaga line-ending LF untuk script Linux (.sh)
-└── .gitignore              # Melindungi data pribadi, template & sesi Chrome
+### Windows (PowerShell)
+```powershell
+cd "C:\path\ke\otomasi-gform"
+git pull origin main
+.\install.bat
 ```
 
+### Linux / Armbian / macOS
+```bash
+cd ~/otomasi-gform
+git pull origin main
+chmod +x install.sh start.sh start-cloudflare.sh docker-entrypoint.sh
+./install.sh
+```
+
+### Docker Compose
+```bash
+cd ~/otomasi-gform
+git pull origin main
+docker compose up -d --build
+```
+*(Template, data user, foto, riwayat, dan sesi login Chrome Anda tidak akan terhapus saat update.)*
+
 ---
 
-## Troubleshooting
+## Troubleshooting Umum
 
-- **Indikator Chrome CDP Offline (Lokal):** Jalankan aplikasi melalui `run.bat` (Windows) atau `./start.sh` (Linux/macOS) agar Chrome terbuka dengan `--remote-debugging-port=9222`.
-- **Docker crash `bus error` / tab Chrome crash:** Pastikan `shm_size: "1gb"` tetap terpasang di `docker-compose.yml`.
-- **Upload file tidak ditemukan:** Pastikan nama file di kolom Excel sama persis (termasuk huruf besar/kecil di Linux/Docker dan ekstensi file) dengan file di folder `foto/`.
-- **Form meminta login Google di Docker:** Jalankan prosedur **Login Akun Google di Docker (noVNC)** di atas.
+- **Linux/Armbian error `No module named pip` saat `./install.sh`:**
+  Jalankan `sudo apt update && sudo apt install -y python3-venv python3-pip`, lalu `rm -rf .venv && ./install.sh`.
+- **Linux/Armbian muncul `[PERINGATAN] Google Chrome / Chromium tidak ditemukan`:**
+  Install Chromium dengan `sudo apt update && sudo apt install -y chromium` (atau `chromium-browser`), lalu jalankan ulang `./start.sh`.
+- **Indikator Chrome CDP Offline:**
+  Pastikan menjalankan lewat `run.bat` (Windows), `./start.sh` (Linux/macOS), atau `docker compose up -d` (Docker).
+- **Tab Chrome crash di Docker:**
+  Pastikan `shm_size: "1gb"` tetap terpasang di `docker-compose.yml`.
+- **Form meminta login Google di Docker:**
+  Jalankan prosedur **Login Akun Google di Docker (noVNC)** pada bagian 4 di atas.
