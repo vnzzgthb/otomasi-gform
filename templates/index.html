@@ -32,10 +32,13 @@
         <div class="tabs">
           <div class="nav-group-lbl">Workspace</div>
           <button type="button" class="tab active" data-view="all" onclick="switchView('all')">
-            <i class="fas fa-grid-2 fas fa-th-large"></i> Dashboard
+            <i class="fas fa-th-large"></i> Dashboard
           </button>
           <button type="button" class="tab" data-view="mapping" onclick="switchView('mapping')">
             <i class="fas fa-sliders"></i> Mapping Field
+          </button>
+          <button type="button" class="tab" data-view="foto" onclick="switchView('foto')">
+            <i class="fas fa-images"></i> Galeri Foto
           </button>
 
           <div class="nav-group-lbl">Monitoring</div>
@@ -44,6 +47,14 @@
           </button>
           <button type="button" class="tab" data-view="logs" onclick="switchView('logs')">
             <i class="fas fa-terminal"></i> Log Eksekusi
+          </button>
+          <button type="button" class="tab" data-view="history" onclick="switchView('history')">
+            <i class="fas fa-clock-rotate-left"></i> Riwayat Sesi
+          </button>
+
+          <div class="nav-group-lbl">Sistem</div>
+          <button type="button" class="tab" data-view="settings" onclick="switchView('settings')">
+            <i class="fas fa-gear"></i> Pengaturan &amp; User
           </button>
         </div>
       </nav>
@@ -79,6 +90,9 @@
           </a>
           <button type="button" class="theme-toggle" id="themeToggleBtn" onclick="toggleTheme()" title="Ganti tema gelap/terang" aria-label="Ganti tema">
             <i class="fas fa-moon" id="themeIcon"></i>
+          </button>
+          <button type="button" class="theme-toggle" id="btnLogout" onclick="doLogout()" title="Keluar / Logout" aria-label="Keluar" style="display:none">
+            <i class="fas fa-right-from-bracket"></i>
           </button>
         </div>
       </header>
@@ -118,6 +132,15 @@
                 <div class="panel-title">
                   <span class="step-badge">1</span>
                   Template Form
+                </div>
+                <div class="toolbar">
+                  <a href="/api/templates/export" class="btn btn-ghost btn-sm" title="Export semua template ke JSON">
+                    <i class="fas fa-file-export"></i>
+                  </a>
+                  <button type="button" class="btn btn-ghost btn-sm" onclick="document.getElementById('importTplFile').click()" title="Import template dari file JSON">
+                    <i class="fas fa-file-import"></i>
+                  </button>
+                  <input type="file" id="importTplFile" accept=".json" style="display:none" onchange="importTemplatesJson(this)" />
                 </div>
               </div>
 
@@ -161,7 +184,12 @@
 
               <div class="fgroup">
                 <label for="formUrl">Link Google Form</label>
-                <input type="text" class="inp" id="formUrl" value="{{ default_form_url }}" placeholder="https://docs.google.com/forms/d/e/.../viewform" />
+                <div class="url-row">
+                  <input type="text" class="inp" id="formUrl" value="{{ default_form_url }}" placeholder="https://docs.google.com/forms/d/e/.../viewform" />
+                  <button type="button" class="btn btn-soft btn-sm" id="btnScanForm" onclick="scanFormFields()" title="Deteksi otomatis pertanyaan & Entry ID dari link form">
+                    <i class="fas fa-wand-magic-sparkles"></i> Scan
+                  </button>
+                </div>
               </div>
 
               <div class="fgroup">
@@ -175,13 +203,38 @@
                 <input type="number" class="inp" id="delaySec" step="0.1" min="0" max="15" value="1.5" />
               </div>
 
-              <button type="button" class="btn btn-green btn-run" id="btnRun" onclick="runAllRows()">
+              <div class="run-actions-row">
+                <button type="button" class="btn btn-ghost btn-sm" onclick="runPrecheck()">
+                  <i class="fas fa-shield-check"></i> Pre-Check
+                </button>
+                <button type="button" class="btn btn-amber btn-sm" id="btnRetryFail" onclick="retryFailedRows()" style="display:none">
+                  <i class="fas fa-rotate-right"></i> Ulangi Gagal (<span id="retryFailCount">0</span>)
+                </button>
+              </div>
+
+              <button type="button" class="btn btn-green btn-run" id="btnRun" onclick="startExecution(null)">
                 <i class="fas fa-play"></i> Eksekusi Semua Baris
               </button>
+
+              <!-- LIVE PROGRESS BOX -->
+              <div class="prog-box" id="progBox">
+                <div class="prog-meta">
+                  <span id="progLabel">Memproses...</span>
+                  <span id="progPct">0%</span>
+                </div>
+                <div class="prog-wrap">
+                  <div class="prog-bar" id="progBar"></div>
+                </div>
+                <div class="prog-ctrls">
+                  <button type="button" class="btn btn-amber btn-sm" id="btnPause" onclick="togglePauseRun()">
+                    <i class="fas fa-pause"></i> Jeda
+                  </button>
+                </div>
+              </div>
             </section>
           </div>
 
-          <!-- RIGHT COLUMN: MAPPING, LOG, DATA -->
+          <!-- RIGHT COLUMN: MAPPING, LOG, DATA, PLUS DEDICATED TABS -->
           <div class="col-stack" id="rightCol">
             <!-- CARD 3: MAPPING FIELD & KOLOM EXCEL -->
             <section class="card-glass" id="cardMapping" data-section="all mapping">
@@ -191,6 +244,9 @@
                   Mapping Field &amp; Kolom Excel
                 </div>
                 <div class="toolbar">
+                  <button type="button" class="btn btn-soft btn-sm" onclick="scanFormFields()">
+                    <i class="fas fa-wand-magic-sparkles"></i> Scan Otomatis
+                  </button>
                   <button type="button" class="btn btn-amber btn-sm" onclick="addMappingRow()">
                     <i class="fas fa-plus"></i> Tambah Field
                   </button>
@@ -208,7 +264,7 @@
                 <div id="mappingRows"></div>
                 <div id="mappingEmpty" class="empty-state">
                   <i class="fas fa-diagram-project"></i>
-                  Belum ada field mapping. Klik <b>+ Tambah Field</b> atau pilih template tersimpan.
+                  Belum ada field mapping. Klik <b>Scan Otomatis</b>, <b>+ Tambah Field</b>, atau pilih template tersimpan.
                 </div>
               </div>
             </section>
@@ -243,12 +299,29 @@
                   <span class="step-badge">5</span>
                   Status &amp; Data Baris
                 </div>
+                <div class="toolbar">
+                  <button type="button" class="btn btn-primary btn-sm" id="btnRunSelected" onclick="runSelectedRows()" style="display:none">
+                    <i class="fas fa-play"></i> Eksekusi Terpilih (<span id="selRowCount">0</span>)
+                  </button>
+                </div>
+              </div>
+
+              <!-- ROW RANGE & SELECTION BAR -->
+              <div class="range-bar" id="rangeBar" style="display:none">
+                <span style="font-size:12px;font-weight:600;color:var(--text2)">Rentang Baris:</span>
+                <input type="number" class="inp inp-mini" id="rangeStart" min="1" value="1" />
+                <span style="font-size:12px;color:var(--muted)">s/d</span>
+                <input type="number" class="inp inp-mini" id="rangeEnd" min="1" value="10" />
+                <button type="button" class="btn btn-soft btn-sm" onclick="selectRowRange()">Pilih Rentang</button>
+                <button type="button" class="btn btn-ghost btn-sm" onclick="clearRowSelection()">Reset Pilihan</button>
+                <span class="sel-pill" id="selPillText">0 baris dipilih</span>
               </div>
 
               <div class="tbl-wrap" id="tableWrap">
                 <table>
                   <thead>
                     <tr id="previewHead">
+                      <th style="width:36px"><input type="checkbox" class="row-cb" id="cbAllRows" onchange="toggleSelectAllRows(this)" /></th>
                       <th>Baris</th>
                       <th>Status</th>
                       <th>Keterangan</th>
@@ -256,7 +329,7 @@
                   </thead>
                   <tbody id="previewBody">
                     <tr>
-                      <td colspan="3" style="text-align:center;color:var(--muted);padding:28px 12px;">
+                      <td colspan="4" style="text-align:center;color:var(--muted);padding:28px 12px;">
                         Unggah file Excel terlebih dahulu untuk melihat pratinjau data.
                       </td>
                     </tr>
@@ -264,9 +337,176 @@
                 </table>
               </div>
             </section>
+
+            <!-- TAB: GALERI FOTO (BATCH UPLOAD) -->
+            <section class="card-glass hidden-view" id="cardFoto" data-section="foto">
+              <div class="panel-top">
+                <div class="panel-title">
+                  <i class="fas fa-images" style="color:var(--primary)"></i>
+                  Galeri Foto &amp; File Upload (Folder <code>foto/</code>)
+                </div>
+                <div class="toolbar">
+                  <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('batchFotoInput').click()">
+                    <i class="fas fa-cloud-arrow-up"></i> Upload Banyak Foto
+                  </button>
+                  <button type="button" class="btn btn-ghost btn-sm" onclick="loadFotoList()">
+                    <i class="fas fa-arrows-rotate"></i> Refresh
+                  </button>
+                  <input type="file" id="batchFotoInput" multiple style="display:none" onchange="uploadBatchFotos(this)" />
+                </div>
+              </div>
+              <div class="hint" style="margin-top:0;margin-bottom:10px">
+                File yang diunggah ke sini otomatis tersimpan di folder <code>foto/</code> dan dapat dipanggil di kolom Excel tipe <b>Upload file</b> cukup dengan menuliskan nama filenya (misal: <code>foto_1.jpg</code>).
+              </div>
+              <div id="fotoGrid" class="foto-grid"></div>
+            </section>
+
+            <!-- TAB: RIWAYAT SESI -->
+            <section class="card-glass hidden-view" id="cardHistory" data-section="history">
+              <div class="panel-top">
+                <div class="panel-title">
+                  <i class="fas fa-clock-rotate-left" style="color:var(--primary)"></i>
+                  Riwayat Sesi Eksekusi
+                </div>
+                <div class="toolbar">
+                  <button type="button" class="btn btn-ghost btn-sm" onclick="loadHistoryList()">
+                    <i class="fas fa-arrows-rotate"></i> Refresh
+                  </button>
+                </div>
+              </div>
+              <div class="tbl-wrap expanded">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Waktu Selesai</th>
+                      <th>Template</th>
+                      <th>Total</th>
+                      <th>Berhasil</th>
+                      <th>Gagal</th>
+                      <th>Lewati</th>
+                      <th>Screenshot Error</th>
+                      <th>Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody id="historyBody">
+                    <tr><td colspan="8" style="text-align:center;color:var(--muted);padding:24px;">Belum ada riwayat eksekusi.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <!-- TAB: PENGATURAN & MANAJEMEN USER -->
+            <section class="card-glass hidden-view" id="cardSettings" data-section="settings">
+              <div class="panel-top">
+                <div class="panel-title">
+                  <i class="fas fa-gear" style="color:var(--primary)"></i>
+                  Pengaturan Diagnostik &amp; Multi-User
+                </div>
+              </div>
+
+              <div class="settings-grid-2">
+                <!-- KOLOM KIRI: DIAGNOSTIK & SCREENSHOT -->
+                <div>
+                  <h4 style="font-family:var(--font-display);font-size:15px;margin-bottom:10px;">
+                    <i class="fas fa-camera" style="color:var(--primary);margin-right:6px;"></i> Diagnostik &amp; Screenshot
+                  </h4>
+
+                  <div class="setting-row">
+                    <div class="sr-info">
+                      <h4>Screenshot Otomatis Saat Gagal</h4>
+                      <p>Simpan tangkapan layar halaman Google Form jika ada baris yang gagal.</p>
+                    </div>
+                    <input type="checkbox" class="row-cb" id="setScreenshotErr" checked />
+                  </div>
+
+                  <div class="btn-row">
+                    <button type="button" class="btn btn-primary btn-sm" id="btnSaveSettings" onclick="saveSettingsUI()">
+                      <i class="fas fa-floppy-disk"></i> Simpan Pengaturan
+                    </button>
+                  </div>
+                </div>
+
+                <!-- KOLOM KANAN: MANAJEMEN USER (ADMIN) -->
+                <div id="userMgmtSection">
+                  <h4 style="font-family:var(--font-display);font-size:15px;margin-bottom:10px;">
+                    <i class="fas fa-users-gear" style="color:var(--primary);margin-right:6px;"></i> Manajemen Akun (Multi-User)
+                  </h4>
+                  <div class="fgroup">
+                    <label for="newUserName">ID / Username</label>
+                    <input type="text" class="inp" id="newUserName" placeholder="Contoh: operator1" />
+                  </div>
+                  <div class="row-2 fgroup" style="grid-template-columns:1fr 130px;">
+                    <div>
+                      <label for="newUserPass">Password</label>
+                      <input type="password" class="inp" id="newUserPass" placeholder="Min. 4 karakter" />
+                    </div>
+                    <div>
+                      <label for="newUserRole">Role</label>
+                      <select class="inp" id="newUserRole">
+                        <option value="operator">Operator</option>
+                        <option value="admin">Admin</option>
+                      </select>
+                    </div>
+                  </div>
+                  <button type="button" class="btn btn-primary btn-sm" onclick="saveUserUI()">
+                    <i class="fas fa-user-plus"></i> Tambah / Update User
+                  </button>
+
+                  <div class="tbl-wrap" style="margin:14px 0 0;max-height:240px;">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Username</th>
+                          <th>Role</th>
+                          <th>Sumber</th>
+                          <th>Aksi</th>
+                        </tr>
+                      </thead>
+                      <tbody id="usersBody"></tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </section>
           </div>
         </div>
       </main>
+    </div>
+  </div>
+
+  <!-- MODAL: PRE-CHECK REPORT -->
+  <div class="modal" id="modalPrecheck">
+    <div class="modal-card">
+      <div class="modal-h">
+        <h3><i class="fas fa-shield-check" style="color:var(--primary)"></i> Hasil Validasi Pra-Eksekusi</h3>
+        <button type="button" class="modal-x" onclick="closeModal('modalPrecheck')">&times;</button>
+      </div>
+      <div class="modal-b" id="precheckBody"></div>
+      <div class="modal-f">
+        <button type="button" class="btn btn-ghost btn-sm" onclick="closeModal('modalPrecheck')">Tutup</button>
+        <button type="button" class="btn btn-green btn-sm" id="btnPrecheckRun" onclick="closeModal('modalPrecheck'); startExecution(null);">
+          <i class="fas fa-play"></i> Jalankan Sekarang
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: SCREENSHOT ERROR VIEWER -->
+  <div class="modal" id="modalScreenshot">
+    <div class="modal-card wide">
+      <div class="modal-h">
+        <h3 id="ssModalTitle"><i class="fas fa-camera" style="color:var(--red)"></i> Screenshot Error</h3>
+        <button type="button" class="modal-x" onclick="closeModal('modalScreenshot')">&times;</button>
+      </div>
+      <div class="modal-b">
+        <img id="ssModalImg" class="ss-img" src="" alt="Screenshot Error" />
+      </div>
+      <div class="modal-f">
+        <a id="ssModalDownload" href="#" download class="btn btn-soft btn-sm">
+          <i class="fas fa-download"></i> Unduh PNG
+        </a>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="closeModal('modalScreenshot')">Tutup</button>
+      </div>
     </div>
   </div>
 
@@ -284,6 +524,11 @@
     let activeTemplateId = "";
     let popupTimer = null;
     let isRunning = false;
+    let pollTimer = null;
+    let lastLogIndex = 0;
+    let lastStatusByRow = {};
+    let selectedRowSet = new Set();
+    let currentUserRole = "admin";
 
     const THEME_STORAGE_KEY = "otomasi_gform_theme";
 
@@ -305,19 +550,26 @@
     const VIEW_TITLES = {
       all: "Dashboard",
       mapping: "Mapping Field & Kolom",
+      foto: "Galeri Foto Upload",
       data: "Status & Data Baris",
       logs: "Log Eksekusi",
+      history: "Riwayat Sesi Eksekusi",
+      settings: "Pengaturan & Manajemen User",
     };
+
+    function openModal(id) {
+      document.getElementById(id).classList.add("open");
+    }
+    function closeModal(id) {
+      document.getElementById(id).classList.remove("open");
+    }
 
     function applyTheme(theme) {
       const isDark = theme === "dark";
       document.documentElement.classList.toggle("dark", isDark);
       localStorage.setItem(THEME_STORAGE_KEY, isDark ? "dark" : "light");
-
       const iconEl = document.getElementById("themeIcon");
-      if (iconEl) {
-        iconEl.className = isDark ? "fas fa-sun" : "fas fa-moon";
-      }
+      if (iconEl) iconEl.className = isDark ? "fas fa-sun" : "fas fa-moon";
     }
 
     function toggleTheme() {
@@ -360,6 +612,10 @@
         card.classList.toggle("hidden-view", !sections.includes(view));
       });
 
+      if (view === "foto") loadFotoList();
+      if (view === "history") loadHistoryList();
+      if (view === "settings") { loadSettingsUI(); loadUsersUI(); }
+
       document.body.classList.remove("sb-open");
     }
 
@@ -368,6 +624,7 @@
       const txt = document.getElementById("chromeDotText");
       try {
         const res = await fetch("/api/chrome-status");
+        if (res.status === 401) { window.location.replace("/login"); return; }
         const data = await res.json();
         if (data.ok && data.cdp_active) {
           dot.className = "chrome-dot on";
@@ -376,7 +633,7 @@
         } else {
           dot.className = "chrome-dot off";
           txt.textContent = `Chrome CDP :${data.cdp_port || 9222} Offline`;
-          if (notify) showPopup("Chrome CDP belum aktif. Jalankan run.bat / start.sh terlebih dahulu.", "err");
+          if (notify) showPopup("Chrome CDP belum aktif. Jalankan run.bat / start.sh / Docker terlebih dahulu.", "err");
         }
       } catch (e) {
         dot.className = "chrome-dot off";
@@ -392,14 +649,11 @@
       ico.className = type === "err" ? "fas fa-circle-exclamation" : "fas fa-circle-check";
       box.className = `toast show ${type}`;
       if (popupTimer) clearTimeout(popupTimer);
-      popupTimer = setTimeout(() => {
-        hideBottomPopup();
-      }, 3400);
+      popupTimer = setTimeout(() => hideBottomPopup(), 3600);
     }
 
     function hideBottomPopup() {
-      const box = document.getElementById("bottomPopup");
-      box.classList.remove("show");
+      document.getElementById("bottomPopup").classList.remove("show");
     }
 
     function appendLog(text, cls = "log-info") {
@@ -418,27 +672,17 @@
 
     function copyLogs() {
       const text = document.getElementById("logBox").innerText;
-      if (!text.trim()) {
-        showPopup("Belum ada log untuk disalin.", "err");
-        return;
-      }
+      if (!text.trim()) { showPopup("Belum ada log untuk disalin.", "err"); return; }
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(() => {
-          showPopup("Log disalin ke clipboard.", "ok");
-        }).catch(() => {
-          showPopup("Gagal menyalin ke clipboard.", "err");
-        });
-      } else {
-        showPopup("Browser tidak mendukung penyalinan otomatis.", "err");
+        navigator.clipboard.writeText(text).then(() => showPopup("Log disalin ke clipboard.", "ok"))
+          .catch(() => showPopup("Gagal menyalin ke clipboard.", "err"));
       }
     }
 
     function updateMappingEmptyState() {
       const count = document.querySelectorAll("#mappingRows .map-item").length;
       const emptyEl = document.getElementById("mappingEmpty");
-      if (emptyEl) {
-        emptyEl.style.display = count > 0 ? "none" : "block";
-      }
+      if (emptyEl) emptyEl.style.display = count > 0 ? "none" : "block";
     }
 
     function buildFieldTypeSelect(selectedType = "short_text") {
@@ -481,7 +725,7 @@
       return sel;
     }
 
-    function addMappingRow(entryId = "", excelCol = "", fieldType = "short_text", slide = 1) {
+    function addMappingRow(entryId = "", excelCol = "", fieldType = "short_text", slide = 1, titleHint = "") {
       const container = document.getElementById("mappingRows");
       const row = document.createElement("div");
       row.className = "map-grid map-item";
@@ -498,6 +742,7 @@
       entryInp.className = "inp map-entry";
       entryInp.placeholder = "entry.xxxx";
       entryInp.value = entryId;
+      if (titleHint) entryInp.title = `Pertanyaan: ${titleHint}`;
 
       const typeSel = buildFieldTypeSelect(fieldType);
       const colSel = buildExcelColSelect(excelCol);
@@ -510,7 +755,6 @@
       delBtn.onclick = () => {
         row.remove();
         updateMappingEmptyState();
-        showPopup("Baris mapping dihapus.", "ok");
       };
 
       row.appendChild(slideInp);
@@ -554,16 +798,12 @@
     }
 
     function applyTemplateToUI(tpl) {
-      if (!tpl) {
-        resetTemplateFieldsToEmpty();
-        return;
-      }
+      if (!tpl) { resetTemplateFieldsToEmpty(); return; }
       activeTemplateId = tpl.id || "";
       document.getElementById("templateSelect").value = activeTemplateId;
       document.getElementById("templateName").value = tpl.name || "";
       document.getElementById("formUrl").value = tpl.form_url || "";
       document.getElementById("maxSlides").value = tpl.max_slides || 5;
-
       const container = document.getElementById("mappingRows");
       container.innerHTML = "";
       (tpl.mappings || []).forEach(m => {
@@ -604,13 +844,7 @@
             return;
           }
         }
-
         resetTemplateFieldsToEmpty();
-        if (templatesCache.length === 0) {
-          appendLog("[TEMPLATE] Belum ada template tersimpan. Klik '+ Baru' untuk membuat template pertama.", "log-tpl");
-        } else {
-          appendLog("[TEMPLATE] Siap. Pilih template tersimpan dari daftar untuk memuat konfigurasi.", "log-tpl");
-        }
       } catch (err) {
         appendLog(`[ERROR] Gagal memuat daftar template: ${err}`, "log-err");
       }
@@ -618,17 +852,11 @@
 
     function onSelectTemplate() {
       const chosenId = document.getElementById("templateSelect").value;
-      if (!chosenId) {
-        resetTemplateFieldsToEmpty();
-        showPopup("Template dikosongkan.", "ok");
-        appendLog("[TEMPLATE] Pilihan template dikosongkan.", "log-tpl");
-        return;
-      }
+      if (!chosenId) { resetTemplateFieldsToEmpty(); showPopup("Template dikosongkan.", "ok"); return; }
       const tpl = templatesCache.find(t => t.id === chosenId);
       if (tpl) {
         applyTemplateToUI(tpl);
         showPopup(`Template "${tpl.name}" dimuat.`, "ok");
-        appendLog(`[TEMPLATE] Berpindah ke template: "${tpl.name}"`, "log-tpl");
       }
     }
 
@@ -644,65 +872,139 @@
       const form_url = document.getElementById("formUrl").value.trim();
       const max_slides = parseInt(document.getElementById("maxSlides").value || "5", 10) || 5;
       const mappings = collectMappings();
+      if (!name) { showPopup("Nama template wajib diisi sebelum menyimpan.", "err"); return; }
 
-      if (!name) {
-        showPopup("Nama template wajib diisi sebelum menyimpan.", "err");
-        return;
-      }
-
-      try {
-        const res = await fetch("/api/templates/save", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: activeTemplateId, name, form_url, max_slides, mappings })
-        });
-        const data = await res.json();
-        if (!res.ok || !data.ok) {
-          showPopup(data.error || "Gagal menyimpan template.", "err");
-          return;
-        }
-        templatesCache = data.templates || [];
-        await loadTemplatesFromServer(data.template.id);
-        showPopup(`Template "${data.template.name}" berhasil disimpan.`, "ok");
-        appendLog(`[TEMPLATE] Tersimpan: "${data.template.name}"`, "log-tpl");
-      } catch (err) {
-        showPopup("Gagal terhubung ke server saat menyimpan template.", "err");
-      }
+      const res = await fetch("/api/templates/save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: activeTemplateId, name, form_url, max_slides, mappings })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) { showPopup(data.error || "Gagal menyimpan template.", "err"); return; }
+      templatesCache = data.templates || [];
+      await loadTemplatesFromServer(data.template.id);
+      showPopup(`Template "${data.template.name}" berhasil disimpan.`, "ok");
     }
 
     async function deleteSelectedTemplate() {
-      if (!activeTemplateId) {
-        showPopup("Pilih template tersimpan yang ingin dihapus.", "err");
-        return;
-      }
+      if (!activeTemplateId) { showPopup("Pilih template tersimpan yang ingin dihapus.", "err"); return; }
       const tpl = templatesCache.find(t => t.id === activeTemplateId);
       const label = tpl ? tpl.name : activeTemplateId;
       if (!confirm(`Hapus template "${label}"?`)) return;
 
+      const res = await fetch("/api/templates/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: activeTemplateId })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) { showPopup(data.error || "Gagal menghapus template.", "err"); return; }
+      templatesCache = data.templates || [];
+      activeTemplateId = "";
+      await loadTemplatesFromServer("");
+      showPopup(`Template "${label}" berhasil dihapus.`, "ok");
+    }
+
+    async function importTemplatesJson(input) {
+      if (!input.files.length) return;
+      const fd = new FormData();
+      fd.append("file", input.files[0]);
       try {
-        const res = await fetch("/api/templates/delete", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: activeTemplateId })
-        });
+        const res = await fetch("/api/templates/import", { method: "POST", body: fd });
         const data = await res.json();
-        if (!res.ok || !data.ok) {
-          showPopup(data.error || "Gagal menghapus template.", "err");
-          return;
-        }
-        templatesCache = data.templates || [];
-        activeTemplateId = "";
+        if (!res.ok || !data.ok) { showPopup(data.error || "Import gagal.", "err"); return; }
         await loadTemplatesFromServer("");
-        showPopup(`Template "${label}" berhasil dihapus.`, "ok");
-      } catch (err) {
-        showPopup("Gagal terhubung ke server saat menghapus template.", "err");
+        showPopup(`Berhasil import ${data.imported_count} template.`, "ok");
+        appendLog(`[TEMPLATE] Import ${data.imported_count} template dari JSON.`, "log-tpl");
+      } catch (e) {
+        showPopup("Gagal import file JSON.", "err");
+      } finally {
+        input.value = "";
       }
     }
 
+    // ===== FITUR 1: AUTO-SCAN FORM =====
+    async function scanFormFields() {
+      const form_url = document.getElementById("formUrl").value.trim();
+      if (!form_url || !/^https?:\/\//i.test(form_url)) {
+        showPopup("Isi Link Google Form yang valid terlebih dahulu.", "err");
+        document.getElementById("formUrl").focus();
+        return;
+      }
+      const btn = document.getElementById("btnScanForm");
+      btn.disabled = true;
+      btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i>`;
+      appendLog(`[SCAN] Memindai field dari Google Form...`, "log-info");
+
+      try {
+        const res = await fetch("/api/scan-form", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ form_url, excel_columns: excelColumns })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          showPopup(data.error || "Gagal memindai form.", "err");
+          appendLog(`[SCAN ERROR] ${data.error || "Gagal"}`, "log-err");
+          return;
+        }
+
+        document.getElementById("maxSlides").value = data.max_slides || 1;
+        const container = document.getElementById("mappingRows");
+        container.innerHTML = "";
+        (data.fields || []).forEach(f => {
+          addMappingRow(f.entry_id, f.excel_col || "", f.field_type || "short_text", f.slide || 1, f.title || "");
+        });
+        showPopup(`Terdeteksi ${data.fields.length} field (${data.max_slides} slide) via ${data.source.toUpperCase()}.`, "ok");
+        appendLog(`[SCAN] Berhasil mendeteksi ${data.fields.length} field (${data.max_slides} slide).`, "log-ok");
+      } catch (e) {
+        showPopup("Kesalahan jaringan saat memindai form.", "err");
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = `<i class="fas fa-wand-magic-sparkles"></i> Scan`;
+      }
+    }
+
+    // ===== FITUR 4: PRE-CHECK =====
+    async function runPrecheck() {
+      const form_url = document.getElementById("formUrl").value.trim();
+      const mappings = collectMappings();
+      const row_indices = selectedRowSet.size > 0 ? Array.from(selectedRowSet) : null;
+
+      try {
+        const res = await fetch("/api/precheck", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ form_url, mappings, row_indices })
+        });
+        const data = await res.json();
+        const body = document.getElementById("precheckBody");
+        let html = `<div style="font-size:13px;color:var(--text2);margin-bottom:10px;">
+          Baris target: <b>${data.stats.selected_rows}</b> | Mapping aktif: <b>${data.stats.mapping_count}</b> | Baris kosong: <b>${data.stats.empty_rows}</b>
+        </div><ul class="check-list">`;
+
+        if (data.ready) {
+          html += `<li class="check-item ok"><i class="fas fa-circle-check"></i> Semua pemeriksaan lulus! Siap dieksekusi.</li>`;
+        }
+        (data.errors || []).forEach(e => {
+          html += `<li class="check-item err"><i class="fas fa-circle-xmark"></i> ${escapeHtml(e)}</li>`;
+        });
+        (data.warnings || []).forEach(w => {
+          html += `<li class="check-item warn"><i class="fas fa-triangle-exclamation"></i> ${escapeHtml(w)}</li>`;
+        });
+        html += `</ul>`;
+        body.innerHTML = html;
+        document.getElementById("btnPrecheckRun").disabled = !data.ready;
+        openModal("modalPrecheck");
+      } catch (e) {
+        showPopup("Gagal menjalankan Pre-Check.", "err");
+      }
+    }
+
+    // ===== EXCEL UPLOAD & TABLE SELECTION =====
     async function handleExcelUpload() {
       const fileInput = document.getElementById("excelFile");
       if (!fileInput.files.length) return;
-
       const fileName = fileInput.files[0].name;
       const fd = new FormData();
       fd.append("excel_file", fileInput.files[0]);
@@ -712,60 +1014,113 @@
         const data = await res.json();
         if (!res.ok || !data.ok) {
           showPopup(data.error || "Gagal membaca Excel.", "err");
-          appendLog(`[ERROR EXCEL] ${data.error || "Gagal membaca Excel."}`, "log-err");
           return;
         }
-
         excelColumns = data.columns || [];
         excelRows = data.rows || [];
+        lastStatusByRow = {};
+        selectedRowSet.clear();
         refreshAllExcelColumnDropdowns();
-        renderPreviewTable(excelRows, {});
+        document.getElementById("rangeBar").style.display = excelRows.length ? "flex" : "none";
+        document.getElementById("rangeStart").value = 1;
+        document.getElementById("rangeEnd").value = excelRows.length;
+        renderPreviewTable(excelRows, lastStatusByRow);
         updateSummary(excelRows.length, 0, 0, 0);
-        const hintEl = document.getElementById("excelFileHint");
-        if (hintEl) {
-          hintEl.textContent = `Aktif: ${fileName} (${excelRows.length} baris, ${excelColumns.length} kolom)`;
-        }
+        updateSelectionUI();
+        document.getElementById("excelFileHint").textContent = `Aktif: ${fileName} (${excelRows.length} baris, ${excelColumns.length} kolom)`;
         showPopup(`File "${fileName}" dimuat (${excelRows.length} baris).`, "ok");
         appendLog(`[EXCEL] File "${fileName}" dimuat (${excelRows.length} baris).`, "log-excel");
       } catch (err) {
         showPopup("Gagal mengunggah file Excel ke server.", "err");
-        appendLog(`[ERROR EXCEL] ${err}`, "log-err");
       }
+    }
+
+    function toggleSelectAllRows(masterCb) {
+      selectedRowSet.clear();
+      if (masterCb.checked) {
+        excelRows.forEach((_, i) => selectedRowSet.add(i + 1));
+      }
+      document.querySelectorAll("#previewBody .row-item-cb").forEach(cb => {
+        cb.checked = masterCb.checked;
+      });
+      updateSelectionUI();
+    }
+
+    function toggleSingleRow(rowNum, cb) {
+      if (cb.checked) selectedRowSet.add(rowNum);
+      else selectedRowSet.delete(rowNum);
+      updateSelectionUI();
+    }
+
+    function selectRowRange() {
+      const s = Math.max(1, parseInt(document.getElementById("rangeStart").value || "1", 10));
+      const e = Math.min(excelRows.length, parseInt(document.getElementById("rangeEnd").value || String(excelRows.length), 10));
+      if (s > e) { showPopup("Baris awal tidak boleh lebih besar dari baris akhir.", "err"); return; }
+      selectedRowSet.clear();
+      for (let i = s; i <= e; i++) selectedRowSet.add(i);
+      renderPreviewTable(excelRows, lastStatusByRow);
+      updateSelectionUI();
+      showPopup(`Dipilih baris ${s} sampai ${e} (${selectedRowSet.size} baris).`, "ok");
+    }
+
+    function clearRowSelection() {
+      selectedRowSet.clear();
+      renderPreviewTable(excelRows, lastStatusByRow);
+      updateSelectionUI();
+    }
+
+    function updateSelectionUI() {
+      const cnt = selectedRowSet.size;
+      const pill = document.getElementById("selPillText");
+      const btnSel = document.getElementById("btnRunSelected");
+      const cntSpan = document.getElementById("selRowCount");
+      if (pill) pill.textContent = `${cnt} baris dipilih`;
+      if (cntSpan) cntSpan.textContent = cnt;
+      if (btnSel) btnSel.style.display = cnt > 0 ? "inline-flex" : "none";
+      const master = document.getElementById("cbAllRows");
+      if (master) master.checked = excelRows.length > 0 && cnt === excelRows.length;
     }
 
     function renderPreviewTable(rows, statusByRow) {
       const head = document.getElementById("previewHead");
       const body = document.getElementById("previewBody");
 
-      let headHtml = `<th>Baris</th><th>Status</th><th>Keterangan</th>`;
+      let headHtml = `<th style="width:36px"><input type="checkbox" class="row-cb" id="cbAllRows" onchange="toggleSelectAllRows(this)" /></th><th>Baris</th><th>Status</th><th>Keterangan</th>`;
       excelColumns.forEach(c => { headHtml += `<th>${escapeHtml(c)}</th>`; });
       head.innerHTML = headHtml;
 
       body.innerHTML = "";
       if (!rows.length) {
-        body.innerHTML = `<tr><td colspan="${3 + excelColumns.length}" style="text-align:center;color:var(--muted);padding:24px;">Tidak ada baris data.</td></tr>`;
+        body.innerHTML = `<tr><td colspan="${4 + excelColumns.length}" style="text-align:center;color:var(--muted);padding:24px;">Tidak ada baris data.</td></tr>`;
         return;
       }
 
       rows.forEach((r, idx) => {
         const rowNum = idx + 1;
         const st = statusByRow[rowNum];
+        const checkedAttr = selectedRowSet.has(rowNum) ? "checked" : "";
         let badge = `<span class="badge badge-wait">MENUNGGU</span>`;
         let info = "-";
         if (st) {
-          info = st.detail || "";
+          info = escapeHtml(st.detail || "");
           if (st.status === "BERHASIL") badge = `<span class="badge badge-ok">BERHASIL</span>`;
           else if (st.status === "LEWATI") badge = `<span class="badge badge-skip">LEWATI</span>`;
-          else badge = `<span class="badge badge-err">${escapeHtml(st.status)}</span>`;
+          else {
+            badge = `<span class="badge badge-err">${escapeHtml(st.status)}</span>`;
+            if (st.screenshot) {
+              info += ` <button type="button" class="btn btn-soft btn-sm" style="padding:2px 8px;font-size:11px;margin-left:6px;" onclick="viewScreenshot('${escapeHtml(st.screenshot)}', 'Baris ${rowNum}')"><i class="fas fa-camera"></i> Lihat</button>`;
+            }
+          }
         }
 
-        let tds = `<td>${rowNum}</td><td>${badge}</td><td>${escapeHtml(info)}</td>`;
+        let tds = `<td><input type="checkbox" class="row-cb row-item-cb" ${checkedAttr} onchange="toggleSingleRow(${rowNum}, this)" /></td><td>${rowNum}</td><td>${badge}</td><td>${info}</td>`;
         excelColumns.forEach(c => { tds += `<td>${escapeHtml(r[c] || "")}</td>`; });
 
         const tr = document.createElement("tr");
         tr.innerHTML = tds;
         body.appendChild(tr);
       });
+      updateSelectionUI();
     }
 
     function updateSummary(total, ok, fail, skip) {
@@ -773,6 +1128,22 @@
       document.getElementById("sumOk").textContent = ok;
       document.getElementById("sumFail").textContent = fail;
       document.getElementById("sumSkip").textContent = skip;
+
+      const failedRows = Object.values(lastStatusByRow).filter(r => r.status !== "BERHASIL" && r.status !== "LEWATI");
+      const btnRetry = document.getElementById("btnRetryFail");
+      const cntEl = document.getElementById("retryFailCount");
+      if (btnRetry && cntEl) {
+        cntEl.textContent = failedRows.length;
+        btnRetry.style.display = (!isRunning && failedRows.length > 0) ? "inline-flex" : "none";
+      }
+    }
+
+    function viewScreenshot(filename, label) {
+      const url = `/api/screenshots/${encodeURIComponent(filename)}`;
+      document.getElementById("ssModalTitle").innerHTML = `<i class="fas fa-camera" style="color:var(--red)"></i> Screenshot Error — ${escapeHtml(label)}`;
+      document.getElementById("ssModalImg").src = url;
+      document.getElementById("ssModalDownload").href = url;
+      openModal("modalScreenshot");
     }
 
     function escapeHtml(str) {
@@ -783,91 +1154,347 @@
         .replace(/"/g, "&quot;");
     }
 
-    async function runAllRows() {
-      if (isRunning) {
-        showPopup("Eksekusi sedang berjalan, tunggu sampai selesai.", "err");
-        return;
-      }
+    // ===== FITUR 2, 3, 6: LIVE BACKGROUND EXECUTION + PAUSE / STOP / RETRY =====
+    function runSelectedRows() {
+      if (selectedRowSet.size === 0) { showPopup("Pilih minimal 1 baris di tabel terlebih dahulu.", "err"); return; }
+      startExecution(Array.from(selectedRowSet));
+    }
+
+    function retryFailedRows() {
+      const failedIds = Object.values(lastStatusByRow)
+        .filter(r => r.status !== "BERHASIL" && r.status !== "LEWATI")
+        .map(r => r.baris);
+      if (!failedIds.length) { showPopup("Tidak ada baris gagal untuk diulangi.", "ok"); return; }
+      startExecution(failedIds);
+    }
+
+    async function startExecution(rowIndices) {
+      if (isRunning) { showPopup("Eksekusi sedang berjalan, tunggu sampai selesai.", "err"); return; }
 
       const form_url = document.getElementById("formUrl").value.trim();
       const mappings = collectMappings();
       const delay_sec = parseFloat(document.getElementById("delaySec").value || "1.5");
       const max_slides = parseInt(document.getElementById("maxSlides").value || "5", 10) || 5;
+      const template_name = document.getElementById("templateName").value.trim() || "Manual";
 
       if (!form_url || !/^https?:\/\//i.test(form_url)) {
         showPopup("Link Google Form wajib diisi dengan URL yang valid (https://...).", "err");
-        document.getElementById("formUrl").focus();
         return;
       }
-
-      if (!excelRows.length) {
-        showPopup("Upload file Excel terlebih dahulu.", "err");
-        return;
-      }
-
-      const validMappings = mappings.filter(m => m.entry_id && m.excel_col);
-      if (!validMappings.length) {
+      if (!excelRows.length) { showPopup("Upload file Excel terlebih dahulu.", "err"); return; }
+      if (!mappings.filter(m => m.entry_id && m.excel_col).length) {
         showPopup("Tambahkan minimal 1 mapping (Entry ID & Kolom Excel) terlebih dahulu.", "err");
         return;
       }
 
-      isRunning = true;
-      const btn = document.getElementById("btnRun");
-      btn.disabled = true;
-      btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i> Sedang Memproses...`;
-      showPopup(`Menjalankan ${excelRows.length} baris data...`, "ok");
-
-      appendLog(`[RUN] Memulai ${excelRows.length} baris | Slide maks: ${max_slides} | Jeda: ${delay_sec}s`, "log-run");
-
       try {
-        const res = await fetch("/run-all", {
+        const res = await fetch("/run-start", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ form_url, mappings, delay_sec, max_slides })
+          body: JSON.stringify({
+            form_url,
+            mappings,
+            delay_sec,
+            max_slides,
+            template_name,
+            row_indices: rowIndices,
+          })
         });
-        let data = null;
-        try {
-          data = await res.json();
-        } catch (parseErr) {
-          appendLog(`[ERROR] Respons server tidak valid (HTTP ${res.status}). Cek crash_log.txt.`, "log-err");
-          showPopup(`Server error (HTTP ${res.status}). Cek crash_log.txt.`, "err");
-          return;
-        }
+        const data = await res.json();
         if (!res.ok || !data.ok) {
-          showPopup(data.error || "Eksekusi gagal.", "err");
-          appendLog(`[ERROR] ${data.error || "Eksekusi gagal."}`, "log-err");
+          showPopup(data.error || "Gagal memulai eksekusi.", "err");
           return;
         }
 
-        const statusByRow = {};
+        isRunning = true;
+        lastLogIndex = 0;
+        document.getElementById("btnRun").disabled = true;
+        document.getElementById("btnRun").innerHTML = `<i class="fas fa-spinner fa-spin"></i> Sedang Berjalan...`;
+        document.getElementById("btnRetryFail").style.display = "none";
+        document.getElementById("progBox").classList.add("show");
+        document.getElementById("progBar").style.width = "0%";
+        document.getElementById("progPct").textContent = "0%";
+        document.getElementById("progLabel").textContent = "Memulai eksekusi...";
+
+        showPopup("Eksekusi dimulai di background...", "ok");
+        pollRunProgress();
+      } catch (e) {
+        showPopup("Gagal menghubungi server untuk memulai eksekusi.", "err");
+      }
+    }
+
+    async function pollRunProgress() {
+      if (pollTimer) clearTimeout(pollTimer);
+      try {
+        const res = await fetch(`/api/run-progress?since_log=${lastLogIndex}`);
+        const data = await res.json();
+        if (!data.ok) return;
+
+        (data.logs || []).forEach(l => appendLog(l.text, l.cls || "log-info"));
+        lastLogIndex = data.next_log_index || lastLogIndex;
+
         (data.results || []).forEach(r => {
-          statusByRow[r.baris] = r;
-          const cls = r.status === "BERHASIL" ? "log-ok" : (r.status === "LEWATI" ? "log-skip" : "log-err");
-          appendLog(`[${r.waktu}] Baris ${r.baris} (${r.identitas}) [${r.mode}] -> ${r.status} (${r.http_code}) | ${r.detail}`, cls);
-          (r.field_details || []).forEach(fd => {
-            appendLog(`└─ ${fd}`, "log-sub");
-          });
+          lastStatusByRow[r.baris] = r;
         });
 
-        renderPreviewTable(excelRows, statusByRow);
-        updateSummary(data.total, data.sukses, data.gagal, data.lewat);
-        appendLog(`[SELESAI] Total: ${data.total} | Berhasil: ${data.sukses} | Gagal: ${data.gagal} | Lewati: ${data.lewat}`, "log-run");
-        showPopup(`Selesai: ${data.sukses} berhasil, ${data.gagal} gagal dari ${data.total} baris.`, data.gagal ? "err" : "ok");
-      } catch (err) {
-        showPopup("Kesalahan jaringan / server saat menjalankan otomasi.", "err");
-        appendLog(`[ERROR] ${err}`, "log-err");
-      } finally {
-        isRunning = false;
-        btn.disabled = false;
-        btn.innerHTML = `<i class="fas fa-play"></i> Eksekusi Semua Baris`;
-        checkChromeStatus(false);
+        if (excelRows.length) {
+          renderPreviewTable(excelRows, lastStatusByRow);
+        }
+
+        const pct = data.total > 0 ? Math.round((data.processed / data.total) * 100) : 0;
+        document.getElementById("progBar").style.width = `${pct}%`;
+        document.getElementById("progPct").textContent = `${pct}%`;
+        document.getElementById("progLabel").textContent = data.paused
+          ? `Dijeda (${data.processed}/${data.total})`
+          : (data.running ? `Baris ${data.current_row} (${data.processed}/${data.total})` : `Selesai (${data.processed}/${data.total})`);
+
+        const btnPause = document.getElementById("btnPause");
+        btnPause.innerHTML = data.paused
+          ? `<i class="fas fa-play"></i> Lanjutkan`
+          : `<i class="fas fa-pause"></i> Jeda`;
+
+        const allVals = Object.values(lastStatusByRow);
+        const totOk = allVals.filter(x => x.status === "BERHASIL").length;
+        const totSkip = allVals.filter(x => x.status === "LEWATI").length;
+        const totFail = allVals.length - totOk - totSkip;
+        updateSummary(excelRows.length || data.total, totOk, totFail, totSkip);
+
+        if (data.running) {
+          pollTimer = setTimeout(pollRunProgress, 900);
+        } else {
+          isRunning = false;
+          document.getElementById("btnRun").disabled = false;
+          document.getElementById("btnRun").innerHTML = `<i class="fas fa-play"></i> Eksekusi Semua Baris`;
+          updateSummary(excelRows.length || data.total, totOk, totFail, totSkip);
+          if (data.error) {
+            showPopup(data.error, "err");
+          } else {
+            showPopup(`Selesai: ${data.sukses} berhasil, ${data.gagal} gagal dari ${data.processed} baris.`, data.gagal ? "err" : "ok");
+          }
+          checkChromeStatus(false);
+        }
+      } catch (e) {
+        if (isRunning) pollTimer = setTimeout(pollRunProgress, 2000);
       }
+    }
+
+    async function togglePauseRun() {
+      try {
+        const res = await fetch("/api/run-pause", { method: "POST" });
+        const data = await res.json();
+        if (data.ok) {
+          const btnPause = document.getElementById("btnPause");
+          btnPause.innerHTML = data.paused
+            ? `<i class="fas fa-play"></i> Lanjutkan`
+            : `<i class="fas fa-pause"></i> Jeda`;
+          showPopup(data.paused ? "Eksekusi dijeda." : "Eksekusi dilanjutkan.", "ok");
+          pollRunProgress();
+        } else {
+          showPopup(data.error || "Gagal mengubah status jeda.", "err");
+        }
+      } catch (e) {
+        showPopup("Gagal menghubungi server saat jeda.", "err");
+      }
+    }
+
+    // ===== FITUR 5: BATCH FOTO MANAGER =====
+    async function loadFotoList() {
+      const grid = document.getElementById("fotoGrid");
+      try {
+        const res = await fetch("/api/foto");
+        const data = await res.json();
+        const files = data.files || [];
+        if (!files.length) {
+          grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;"><i class="fas fa-images"></i>Belum ada file di folder <code>foto/</code>. Klik <b>Upload Banyak Foto</b> di kanan atas.</div>`;
+          return;
+        }
+        grid.innerHTML = files.map(f => `
+          <div class="foto-item">
+            <div class="foto-info">
+              <div class="foto-name" title="${escapeHtml(f.name)}"><i class="fas fa-file-image" style="color:var(--primary);margin-right:6px;"></i>${escapeHtml(f.name)}</div>
+              <div class="foto-meta">${f.size_kb} KB · ${escapeHtml(f.modified)}</div>
+            </div>
+            <button type="button" class="btn btn-danger btn-sm" style="padding:6px 9px;" onclick="deleteFoto('${escapeHtml(f.name)}')" title="Hapus file">
+              <i class="fas fa-trash-can"></i>
+            </button>
+          </div>
+        `).join("");
+      } catch (e) {
+        grid.innerHTML = `<div class="empty-state">Gagal memuat daftar foto.</div>`;
+      }
+    }
+
+    async function uploadBatchFotos(input) {
+      if (!input.files.length) return;
+      const fd = new FormData();
+      Array.from(input.files).forEach(f => fd.append("files", f));
+      try {
+        const res = await fetch("/api/foto/upload", { method: "POST", body: fd });
+        const data = await res.json();
+        if (!res.ok || !data.ok) { showPopup(data.error || "Upload foto gagal.", "err"); return; }
+        showPopup(`${data.count} file berhasil diunggah ke folder foto/.`, "ok");
+        loadFotoList();
+      } catch (e) {
+        showPopup("Gagal mengunggah foto.", "err");
+      } finally {
+        input.value = "";
+      }
+    }
+
+    async function deleteFoto(name) {
+      if (!confirm(`Hapus file "${name}" dari folder foto/?`)) return;
+      const res = await fetch("/api/foto/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name })
+      });
+      const data = await res.json();
+      if (data.ok) { showPopup(`File "${name}" dihapus.`, "ok"); loadFotoList(); }
+    }
+
+    // ===== FITUR 8: RIWAYAT SESI =====
+    async function loadHistoryList() {
+      const tbody = document.getElementById("historyBody");
+      try {
+        const res = await fetch("/api/history");
+        const data = await res.json();
+        const list = data.history || [];
+        if (!list.length) {
+          tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:24px;">Belum ada riwayat eksekusi.</td></tr>`;
+          return;
+        }
+        tbody.innerHTML = list.map(h => {
+          const ssHtml = (h.screenshots && h.screenshots.length)
+            ? h.screenshots.slice(0, 3).map(s => `<button type="button" class="btn btn-soft btn-sm" style="padding:3px 8px;font-size:11px;margin:2px;" onclick="viewScreenshot('${escapeHtml(s.file)}', 'Baris ${s.baris}')"><i class="fas fa-camera"></i> B${s.baris}</button>`).join("")
+            : `<span style="color:var(--muted)">-</span>`;
+          return `<tr>
+            <td>${escapeHtml(h.finished_at || h.started_at)}</td>
+            <td><b>${escapeHtml(h.template_name)}</b></td>
+            <td>${h.total}</td>
+            <td><span class="badge badge-ok">${h.sukses}</span></td>
+            <td><span class="badge badge-err">${h.gagal}</span></td>
+            <td><span class="badge badge-skip">${h.lewat}</span></td>
+            <td>${ssHtml}</td>
+            <td>
+              <a href="/api/history/${encodeURIComponent(h.session_id)}/csv" class="btn btn-primary btn-sm" style="padding:4px 9px;font-size:11.5px;"><i class="fas fa-file-csv"></i> CSV</a>
+              <button type="button" class="btn btn-danger btn-sm" style="padding:4px 9px;font-size:11.5px;" onclick="deleteHistory('${escapeHtml(h.session_id)}')"><i class="fas fa-trash-can"></i></button>
+            </td>
+          </tr>`;
+        }).join("");
+      } catch (e) {
+        tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--red);padding:20px;">Gagal memuat riwayat.</td></tr>`;
+      }
+    }
+
+    async function deleteHistory(sid) {
+      if (!confirm("Hapus riwayat sesi ini?")) return;
+      await fetch("/api/history/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sid })
+      });
+      loadHistoryList();
+      showPopup("Riwayat dihapus.", "ok");
+    }
+
+    // ===== FITUR 9 & 11: SETTINGS & MULTI-USER =====
+    async function loadSettingsUI() {
+      try {
+        const res = await fetch("/api/settings");
+        const data = await res.json();
+        if (!data.ok) return;
+        const s = data.settings || {};
+        document.getElementById("setScreenshotErr").checked = s.screenshot_on_error !== false;
+
+        const isAdmin = !!data.is_admin;
+        document.getElementById("btnSaveSettings").disabled = !isAdmin;
+        document.getElementById("userMgmtSection").style.display = isAdmin ? "block" : "none";
+      } catch (e) {}
+    }
+
+    async function saveSettingsUI() {
+      const payload = {
+        screenshot_on_error: document.getElementById("setScreenshotErr").checked,
+      };
+      const res = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) { showPopup(data.error || "Gagal menyimpan pengaturan.", "err"); return; }
+      showPopup("Pengaturan berhasil disimpan.", "ok");
+    }
+
+    async function loadUsersUI() {
+      const tbody = document.getElementById("usersBody");
+      try {
+        const res = await fetch("/api/users");
+        if (res.status === 403) return;
+        const data = await res.json();
+        const users = data.users || [];
+        tbody.innerHTML = users.map(u => `
+          <tr>
+            <td><b>${escapeHtml(u.username)}</b></td>
+            <td><span class="badge ${u.role === 'admin' ? 'badge-ok' : 'badge-wait'}">${escapeHtml(u.role.toUpperCase())}</span></td>
+            <td>${escapeHtml(u.source)}</td>
+            <td>${u.source === 'env' ? '<span style="color:var(--muted);font-size:11px;">Utama</span>' : `<button type="button" class="btn btn-danger btn-sm" style="padding:3px 8px;font-size:11px;" onclick="deleteUserUI('${escapeHtml(u.username)}')"><i class="fas fa-trash-can"></i></button>`}</td>
+          </tr>
+        `).join("");
+      } catch (e) {}
+    }
+
+    async function saveUserUI() {
+      const username = document.getElementById("newUserName").value.trim();
+      const password = document.getElementById("newUserPass").value;
+      const role = document.getElementById("newUserRole").value;
+      const res = await fetch("/api/users/save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password, role })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) { showPopup(data.error || "Gagal menyimpan user.", "err"); return; }
+      document.getElementById("newUserName").value = "";
+      document.getElementById("newUserPass").value = "";
+      showPopup(data.message || "User tersimpan.", "ok");
+      loadUsersUI();
+    }
+
+    async function deleteUserUI(username) {
+      if (!confirm(`Hapus akun "${username}"?`)) return;
+      const res = await fetch("/api/users/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username })
+      });
+      const data = await res.json();
+      if (data.ok) { showPopup(data.message || "User dihapus.", "ok"); loadUsersUI(); }
+    }
+
+    async function checkAuthStatus() {
+      try {
+        const res = await fetch("/api/auth/status");
+        const data = await res.json();
+        const btnLogout = document.getElementById("btnLogout");
+        if (btnLogout && data.ok && data.enabled) {
+          btnLogout.style.display = "flex";
+        }
+        currentUserRole = data.role || "admin";
+      } catch (e) {}
+    }
+
+    async function doLogout() {
+      if (!confirm("Keluar dari dashboard Otomasi GForm?")) return;
+      try { await fetch("/api/auth/logout", { method: "POST" }); } catch (e) {}
+      window.location.replace("/login");
     }
 
     window.addEventListener("DOMContentLoaded", () => {
       const savedTheme = localStorage.getItem(THEME_STORAGE_KEY) || "light";
       applyTheme(savedTheme);
       appendLog("[INFO] Siap digunakan. Mode browser terhubung ke Google Chrome Desktop (CDP).", "log-info");
+      checkAuthStatus();
       loadTemplatesFromServer();
       checkChromeStatus(false);
       setInterval(() => checkChromeStatus(false), 8000);

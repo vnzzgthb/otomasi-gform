@@ -1325,3 +1325,450 @@ tbody tr:hover {
     transition-duration: .001ms !important;
   }
 }
+
+/* ==========================================================================
+   NEW FEATURES UI — PROGRESS, MODALS, FOTO GRID, SETTINGS, USERS, RANGE BAR
+   ========================================================================== */
+.url-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.url-row .inp {
+  flex: 1;
+}
+
+.run-actions-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.prog-box {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  display: none;
+}
+.prog-box.show {
+  display: block;
+}
+.prog-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text2);
+  margin-bottom: 6px;
+}
+.prog-wrap {
+  background: var(--border-ink);
+  border-radius: 9999px;
+  height: 8px;
+  overflow: hidden;
+  margin-bottom: 10px;
+}
+.prog-bar {
+  height: 100%;
+  background: var(--primary-grad);
+  border-radius: 9999px;
+  transition: width .25s ease;
+  width: 0%;
+}
+.prog-ctrls {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.prog-ctrls .btn {
+  flex: 1;
+}
+
+.range-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 13px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+}
+.range-bar .inp-mini {
+  width: 74px;
+  height: 32px;
+  padding: 0 8px;
+  font-size: 12.5px;
+  text-align: center;
+}
+.range-bar .sel-pill {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--primary);
+  background: var(--primary-l);
+  padding: 4px 11px;
+  border-radius: 9999px;
+  margin-left: auto;
+}
+
+input[type="checkbox"].row-cb {
+  width: 15px;
+  height: 15px;
+  cursor: pointer;
+  accent-color: var(--primary);
+  vertical-align: middle;
+}
+
+/* FOTO MANAGER GRID */
+.foto-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}
+.foto-item {
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  transition: background .15s ease, transform .15s ease;
+}
+.foto-item:hover {
+  background: var(--surface-hover);
+  transform: translateY(-1px);
+}
+.foto-info {
+  min-width: 0;
+  flex: 1;
+}
+.foto-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.foto-meta {
+  font-size: 11px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  margin-top: 2px;
+}
+
+/* SETTINGS & USERS */
+.setting-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 14px 16px;
+  margin-bottom: 10px;
+}
+.setting-row .sr-info {
+  flex: 1;
+  min-width: 200px;
+}
+.setting-row .sr-info h4 {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text);
+  margin-bottom: 2px;
+}
+.setting-row .sr-info p {
+  font-size: 12px;
+  color: var(--muted);
+}
+.settings-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+@media (max-width: 960px) {
+  .settings-grid-2 {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* MODALS (REMINDO FROSTED GLASS) */
+.modal {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(10, 28, 36, .52);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  z-index: 1500;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.modal.open {
+  display: flex;
+}
+.modal-card {
+  background: var(--surface-solid);
+  border: 1.5px solid var(--border);
+  border-radius: 22px;
+  width: 100%;
+  max-width: 640px;
+  max-height: 90vh;
+  overflow-y: auto;
+  box-shadow: var(--shadow-lg);
+  animation: glassIn .18s ease;
+}
+.modal-card.wide {
+  max-width: 920px;
+}
+.modal-h {
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.modal-h h3 {
+  font-family: var(--font-display);
+  font-size: 16.5px;
+  font-weight: 700;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.modal-x {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  font-size: 20px;
+  cursor: pointer;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.modal-x:hover {
+  background: var(--red-l);
+  color: var(--red);
+}
+.modal-b {
+  padding: 18px 20px;
+}
+.modal-f {
+  padding: 13px 20px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  background: var(--surface2);
+  border-radius: 0 0 22px 22px;
+}
+
+.check-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+.check-item {
+  padding: 9px 12px;
+  border-radius: 11px;
+  font-size: 12.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.check-item.err { background: var(--red-l); color: var(--red); border: 1px solid var(--red-b); }
+.check-item.warn { background: var(--amber-l); color: var(--amber); border: 1px solid var(--amber-b); }
+.check-item.ok { background: var(--green-l); color: var(--green); border: 1px solid var(--green-b); }
+
+.ss-img {
+  width: 100%;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  display: block;
+}
+
+/* ==========================================================================
+   RESPONSIVE POLISH — LAPTOP, TABLET, MOBILE (HP)
+   ========================================================================== */
+/* Laptop (1025px - 1320px): ruang lebih lega untuk mapping & tabel */
+@media (max-width: 1320px) {
+  .sidebar {
+    width: 214px;
+    padding: 18px 12px 16px;
+  }
+  .workspace-grid {
+    grid-template-columns: 340px minmax(0, 1fr);
+    gap: 14px;
+  }
+  .hdr {
+    padding: 16px 20px 12px;
+  }
+  .main-content {
+    padding: 14px 20px 26px;
+  }
+}
+
+/* Tablet (<= 1024px) */
+@media (max-width: 1024px) {
+  .workspace-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+  .stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .foto-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Mobile / HP (<= 768px) */
+@media (max-width: 768px) {
+  .topbar-left {
+    min-width: 0;
+    gap: 10px;
+  }
+  .topbar-crumb span {
+    font-size: 11px;
+  }
+  .topbar-crumb strong {
+    font-size: 18px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .hdr-actions {
+    gap: 6px;
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+  }
+  .main-content {
+    padding: 12px 12px 26px;
+  }
+  .stat {
+    padding: 12px 11px;
+    border-radius: 15px;
+    grid-template-columns: 32px 1fr;
+    column-gap: 9px;
+  }
+  .stat .ico {
+    width: 32px;
+    height: 32px;
+    font-size: 12.5px;
+  }
+  .stat .lbl {
+    font-size: 9.5px;
+  }
+  .stat .val {
+    font-size: 20px;
+  }
+  .panel-top {
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .panel-title {
+    font-size: 15px;
+  }
+  .toolbar {
+    width: 100%;
+    gap: 6px;
+  }
+  .toolbar .btn-sm {
+    flex: 1 1 auto;
+    min-height: 36px;
+  }
+  .btn-row .btn {
+    flex: 1 1 calc(33% - 6px);
+    min-height: 36px;
+  }
+  .run-actions-row {
+    grid-template-columns: 1fr;
+  }
+  .range-bar {
+    gap: 6px;
+    padding: 10px;
+  }
+  .range-bar .sel-pill {
+    margin-left: 0;
+    width: 100%;
+    text-align: center;
+  }
+  .mapping-box,
+  .tbl-wrap {
+    -webkit-overflow-scrolling: touch;
+  }
+  .foto-grid {
+    grid-template-columns: 1fr;
+  }
+  .setting-row {
+    padding: 12px 13px;
+  }
+  .modal {
+    padding: 10px;
+  }
+  .modal-card {
+    max-height: 92dvh;
+    border-radius: 18px;
+  }
+  .modal-h,
+  .modal-b,
+  .modal-f {
+    padding: 14px 16px;
+  }
+}
+
+/* HP Layar Kecil (<= 420px) */
+@media (max-width: 420px) {
+  .topbar-crumb strong {
+    font-size: 16.5px;
+  }
+  .hdr-actions .btn,
+  .theme-toggle {
+    width: 34px;
+    height: 34px;
+  }
+  .row-2 {
+    grid-template-columns: 1fr;
+  }
+  .url-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .url-row .btn {
+    width: 100%;
+  }
+  .stat {
+    padding: 10px 9px;
+    grid-template-columns: 28px 1fr;
+    column-gap: 7px;
+  }
+  .stat .ico {
+    width: 28px;
+    height: 28px;
+    font-size: 11.5px;
+  }
+  .stat .val {
+    font-size: 18px;
+  }
+}

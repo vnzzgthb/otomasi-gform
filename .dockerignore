@@ -20,6 +20,9 @@ uploads/*
 foto/*
 !foto/.gitkeep
 templates_gform.json
+users.json
+settings.json
+run_history.json
 crash_log.txt
 *.log
 

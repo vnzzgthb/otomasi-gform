@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Login — Otomasi Google Form</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}" />
+  <style>
+    body {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      padding: 20px;
+    }
+    .login-card {
+      width: 100%;
+      max-width: 420px;
+      background: var(--shell-bg);
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      border: 1.5px solid var(--border);
+      border-radius: 26px;
+      box-shadow: var(--shadow-shell);
+      padding: 34px 32px 30px;
+      position: relative;
+      animation: glassIn .24s ease;
+    }
+    .login-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 24px;
+    }
+    .login-brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .login-brand .logo-icon {
+      width: 42px;
+      height: 42px;
+      border-radius: 13px;
+      font-size: 18px;
+    }
+    .login-brand h1 {
+      font-family: var(--font-display);
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -.025em;
+      color: var(--text);
+      line-height: 1.15;
+    }
+    .login-brand span {
+      display: block;
+      font-size: 12px;
+      color: var(--muted);
+      font-weight: 500;
+    }
+    .login-head {
+      margin-bottom: 22px;
+    }
+    .login-head h2 {
+      font-family: var(--font-display);
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -.025em;
+      color: var(--text);
+      margin-bottom: 4px;
+    }
+    .login-head p {
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .login-err {
+      display: none;
+      align-items: center;
+      gap: 9px;
+      background: var(--red-l);
+      border: 1px solid var(--red-b);
+      color: var(--red);
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 10px 13px;
+      border-radius: 12px;
+      margin-bottom: 16px;
+    }
+    .login-err.show {
+      display: flex;
+    }
+    .pw-wrap {
+      position: relative;
+    }
+    .pw-wrap .inp {
+      padding-right: 42px;
+    }
+    .pw-eye {
+      position: absolute;
+      top: 50%;
+      right: 8px;
+      transform: translateY(-50%);
+      width: 30px;
+      height: 30px;
+      border: none;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: color .15s ease, background .15s ease;
+    }
+    .pw-eye:hover {
+      background: var(--surface-hover);
+      color: var(--text);
+    }
+    .login-form .inp {
+      height: 42px;
+      font-size: 13.5px;
+    }
+    .login-btn {
+      width: 100%;
+      height: 44px;
+      border-radius: 13px;
+      font-size: 14px;
+      margin-top: 6px;
+    }
+    .login-foot {
+      margin-top: 20px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border-subtle);
+      text-align: center;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .login-foot code {
+      background: var(--primary-l);
+      color: var(--primary);
+      padding: 2px 6px;
+      border-radius: 5px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+  </style>
+</head>
+<body>
+  <main class="login-card">
+    <div class="login-top">
+      <div class="login-brand">
+        <div class="logo-icon"><i class="fas fa-file-lines" aria-hidden="true"></i></div>
+        <div>
+          <h1>Otomasi GForm</h1>
+          <span>Form Automation Studio</span>
+        </div>
+      </div>
+      <button class="theme-toggle" type="button" onclick="toggleTheme()" title="Ganti tema" aria-label="Ganti tema">
+        <i class="fas fa-moon" id="themeIcon" aria-hidden="true"></i>
+      </button>
+    </div>
+
+    <div class="login-head">
+      <h2>Masuk ke Dashboard</h2>
+      <p>Masukkan ID &amp; password untuk mengakses Otomasi Google Form.</p>
+    </div>
+
+    <div class="login-err" id="loginErr" role="alert">
+      <i class="fas fa-circle-exclamation" aria-hidden="true"></i>
+      <span id="loginErrMsg">ID atau password salah</span>
+    </div>
+
+    <form class="login-form" id="loginForm" autocomplete="off" onsubmit="doLogin(event)">
+      <div class="fgroup">
+        <label for="loginUser">ID / Username</label>
+        <input class="inp" id="loginUser" name="username" type="text" autocomplete="off" placeholder="Masukkan ID / username" required autofocus />
+      </div>
+      <div class="fgroup">
+        <label for="loginPass">Password</label>
+        <div class="pw-wrap">
+          <input class="inp" id="loginPass" name="password" type="password" autocomplete="new-password" placeholder="Masukkan password" required />
+          <button class="pw-eye" type="button" onclick="togglePw()" aria-label="Tampilkan password" title="Tampilkan / sembunyikan password">
+            <i class="fas fa-eye" id="pwEyeIcon" aria-hidden="true"></i>
+          </button>
+        </div>
+      </div>
+      <button class="btn btn-primary login-btn" id="loginBtn" type="submit">
+        <i class="fas fa-right-to-bracket" aria-hidden="true"></i> Masuk
+      </button>
+    </form>
+
+    <div class="login-foot">
+      ID &amp; Password dapat diatur di file <code>.env</code> (<code>APP_USER</code> &amp; <code>APP_PASS</code>)
+    </div>
+  </main>
+
+  <script>
+    const THEME_STORAGE_KEY = "otomasi_gform_theme";
+
+    function toggleTheme() {
+      const isDark = document.documentElement.classList.toggle("dark");
+      document.getElementById("themeIcon").className = isDark ? "fas fa-sun" : "fas fa-moon";
+      localStorage.setItem(THEME_STORAGE_KEY, isDark ? "dark" : "light");
+    }
+
+    (function () {
+      if (localStorage.getItem(THEME_STORAGE_KEY) === "dark") {
+        document.documentElement.classList.add("dark");
+        document.getElementById("themeIcon").className = "fas fa-sun";
+      }
+      fetch("/api/auth/status").then(r => r.json()).then(j => {
+        if (!j.enabled || j.authenticated) window.location.replace("/");
+      }).catch(() => {});
+    })();
+
+    function togglePw() {
+      const inp = document.getElementById("loginPass");
+      const ico = document.getElementById("pwEyeIcon");
+      const show = inp.type === "password";
+      inp.type = show ? "text" : "password";
+      ico.className = show ? "fas fa-eye-slash" : "fas fa-eye";
+    }
+
+    async function doLogin(e) {
+      e.preventDefault();
+      const btn = document.getElementById("loginBtn");
+      const err = document.getElementById("loginErr");
+      const errMsg = document.getElementById("loginErrMsg");
+      err.classList.remove("show");
+      btn.disabled = true;
+      btn.innerHTML = '<i class="fas fa-spinner fa-spin" aria-hidden="true"></i> Memeriksa...';
+      try {
+        const res = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            username: document.getElementById("loginUser").value.trim(),
+            password: document.getElementById("loginPass").value
+          })
+        });
+        const j = await res.json();
+        if (!res.ok || !j.success) throw new Error(j.error || "Login gagal");
+        window.location.replace("/");
+      } catch (ex) {
+        errMsg.textContent = ex.message || "ID atau password salah";
+        err.classList.add("show");
+        btn.disabled = false;
+        btn.innerHTML = '<i class="fas fa-right-to-bracket" aria-hidden="true"></i> Masuk';
+      }
+    }
+  </script>
+</body>
+</html>

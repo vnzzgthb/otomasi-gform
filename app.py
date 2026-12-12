@@ -1,41 +1,120 @@
 import csv
 import copy
+import hmac
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import threading
 import time
 import traceback
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
-from flask import Flask, render_template, request, jsonify, send_file
+from flask import Flask, render_template, request, jsonify, send_file, session, redirect, url_for, Response
 import pandas as pd
 import requests
 from playwright.sync_api import sync_playwright
+from features import (
+    parse_fb_public_load_data,
+    auto_match_excel_col,
+    load_users,
+    verify_user_credentials,
+    upsert_user,
+    delete_user,
+    load_settings,
+    save_settings,
+    load_history,
+    save_history_entry,
+)
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _load_dotenv_file(env_path: str):
+    if not os.path.isfile(env_path):
+        return
+    try:
+        with open(env_path, "r", encoding="utf-8") as f:
+            for raw_line in f:
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k = k.strip()
+                v = v.strip().strip('"').strip("'")
+                if k and k not in os.environ:
+                    os.environ[k] = v
+    except Exception:
+        pass
+
+
+_load_dotenv_file(os.path.join(BASE_DIR, ".env"))
 
 app = Flask(__name__)
+app.secret_key = os.environ.get("SECRET_KEY", "").strip() or secrets.token_hex(32)
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=7)
 
-# ===== ANTI-DOUBLE-RUN LOCK (mencegah 2 thread Playwright bersamaan -> force close) =====
+AUTH_ENABLED = os.environ.get("AUTH_ENABLED", "true").strip().lower() not in ("0", "false", "no", "off")
+APP_USER = os.environ.get("APP_USER", "admin").strip()
+APP_PASS = os.environ.get("APP_PASS", "gform123")
+
+# ===== ANTI-DOUBLE-RUN LOCK & LIVE JOB STATE =====
 RUN_LOCK = threading.Lock()
+JOB_LOCK = threading.RLock()
+PAUSE_EVENT = threading.Event()
+PAUSE_EVENT.set()  # Set = berjalan, Clear = dijeda
+
+
+def _check_pause():
+    """Tunggu jika pengguna sedang menekan tombol Jeda (Pause)."""
+    while not PAUSE_EVENT.is_set():
+        time.sleep(0.2)
+
 RUN_STATE = {"running": False, "started_at": None}
+JOB_STATE = {
+    "running": False,
+    "paused": False,
+    "session_id": "",
+    "template_name": "",
+    "started_at": "",
+    "finished_at": "",
+    "total": 0,
+    "processed": 0,
+    "sukses": 0,
+    "gagal": 0,
+    "lewat": 0,
+    "current_row": 0,
+    "current_identitas": "",
+    "results": [],
+    "logs": [],
+    "error": "",
+}
 
 # Log file untuk traceback yang tidak tertangkap Flask (crash tanpa info)
-CRASH_LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "crash_log.txt")
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+CRASH_LOG = os.path.join(BASE_DIR, "crash_log.txt")
 DATA_DIR = os.environ.get("DATA_DIR", "").strip() or BASE_DIR
 UPLOAD_FOLDER = os.path.join(BASE_DIR, "uploads")
 FOTO_FOLDER = os.path.join(BASE_DIR, "foto")
 PROFILE_FOLDER = os.path.join(BASE_DIR, "chrome_real_session")
+SESSIONS_DIR = os.path.join(UPLOAD_FOLDER, "sessions")
+SCREENSHOTS_DIR = os.path.join(UPLOAD_FOLDER, "screenshots")
 os.makedirs(DATA_DIR, exist_ok=True)
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 os.makedirs(FOTO_FOLDER, exist_ok=True)
 os.makedirs(PROFILE_FOLDER, exist_ok=True)
+os.makedirs(SESSIONS_DIR, exist_ok=True)
+os.makedirs(SCREENSHOTS_DIR, exist_ok=True)
 app.config["UPLOAD_FOLDER"] = UPLOAD_FOLDER
 
 TEMPLATE_FILE = os.path.join(DATA_DIR, "templates_gform.json")
+USERS_FILE = os.path.join(DATA_DIR, "users.json")
+SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
+HISTORY_FILE = os.path.join(DATA_DIR, "run_history.json")
 LOG_CSV_FILE = os.path.join(UPLOAD_FOLDER, "log_eksekusi.csv")
 CDP_PORT = int(os.environ.get("CDP_PORT", "9222"))
 CDP_URL = f"http://127.0.0.1:{CDP_PORT}"
@@ -149,6 +228,14 @@ def resolve_file_path(raw_path: str) -> str:
     cand_foto = os.path.join(FOTO_FOLDER, p)
     if os.path.isfile(cand_foto):
         return os.path.abspath(cand_foto)
+    # Fallback case-insensitive di folder foto/ (penting untuk Linux/Docker yang case-sensitive)
+    if os.path.isdir(FOTO_FOLDER):
+        p_low = os.path.basename(p).lower()
+        for fname in os.listdir(FOTO_FOLDER):
+            if fname.lower() == p_low:
+                full = os.path.join(FOTO_FOLDER, fname)
+                if os.path.isfile(full):
+                    return os.path.abspath(full)
     cand_base = os.path.join(BASE_DIR, p)
     if os.path.isfile(cand_base):
         return os.path.abspath(cand_base)
@@ -297,29 +384,60 @@ def clear_existing_uploaded_file(page, question_block):
             pass
 
 
+def _find_picker_file_input_or_browse(page):
+    """Cari input[type=file] atau tombol Jelajah/Browse di dalam iframe Google Drive Picker."""
+    # 1. Cek langsung input[type=file] di semua frame (prioritas frame picker)
+    frames = list(page.frames)
+    picker_frames = [f for f in frames if "picker" in (f.url or "").lower() or "docs.google.com" in (f.url or "").lower()]
+    ordered_frames = picker_frames + [f for f in frames if f not in picker_frames]
+
+    for fr in ordered_frames:
+        try:
+            inp = fr.locator('input[type="file"]')
+            if inp.count() > 0:
+                return ("input", fr, inp.first)
+        except Exception:
+            continue
+
+    # 2. Cari tombol Jelajah / Browse di dalam iframe Picker
+    for fr in ordered_frames:
+        if fr == page.main_frame:
+            continue
+        try:
+            btn = fr.locator("button, div[role='button'], span[role='button']").filter(
+                has_text=re.compile(r"^(jelajah|browse|pilih file|select files|select a file|upload)$", re.I)
+            )
+            if btn.count() > 0 and btn.first.is_visible():
+                return ("browse", fr, btn.first)
+        except Exception:
+            continue
+
+    return (None, None, None)
+
+
 def upload_and_verify_file(page, question_block, raw_val: str, file_abs_path: str) -> str:
     if not raw_val:
         return "Kosong (dilewati)"
     if not file_abs_path or not os.path.isfile(file_abs_path):
         raise FileNotFoundError(f"File tidak ditemukan di PC/folder foto: '{raw_val}'")
 
+    _check_pause()
     file_size_kb = round(os.path.getsize(file_abs_path) / 1024, 1)
     file_name = os.path.basename(file_abs_path)
     file_name_norm = norm_text(file_name)
 
     question_block.scroll_into_view_if_needed()
-    time.sleep(0.4)
+    time.sleep(0.3)
 
     clear_existing_uploaded_file(page, question_block)
     time.sleep(0.3)
 
+    # 1. Cek jika sudah ada input[type="file"] langsung pada blok pertanyaan
     file_inputs = question_block.locator('input[type="file"]')
-    if file_inputs.count() == 0:
-        file_inputs = page.locator('input[type="file"]')
-
     if file_inputs.count() > 0:
         file_inputs.first.set_input_files(file_abs_path)
     else:
+        # 2. Klik tombol "Tambahkan file" / "Add file" SEKALI untuk membuka Google Drive Picker
         upload_btn = question_block.locator("button, div[role='button'], span[role='button']").filter(
             has_text=re.compile(
                 r"upload|file|unggah|tambah|add|pilih|select|browse|telusuri", re.I
@@ -328,66 +446,112 @@ def upload_and_verify_file(page, question_block, raw_val: str, file_abs_path: st
         if upload_btn.count() == 0:
             upload_btn = question_block.locator("button, div[role='button'], span[role='button']")
         if upload_btn.count() == 0:
-            upload_btn = page.locator("button, div[role='button'], span[role='button']").filter(
-                has_text=re.compile(
-                    r"upload|file|unggah|tambah|add|pilih|select|browse|telusuri", re.I
-                )
-            )
-
-        if upload_btn.count() == 0:
             raise RuntimeError(
                 "Elemen input[type='file'] maupun tombol upload tidak ditemukan pada pertanyaan ini."
             )
 
+        upload_btn.first.scroll_into_view_if_needed()
+        upload_btn.first.click(timeout=5000)
+
+        # 3. Tunggu iframe Google Drive Picker ("Sisipkan file") muncul via frame_locator
+        picker_iframe_sel = 'div.picker-dialog iframe, iframe[src*="picker"]'
         try:
-            with page.expect_file_chooser(timeout=8000) as fc_info:
-                upload_btn.first.click(force=True, timeout=4000)
-            file_chooser = fc_info.value
-            file_chooser.set_files(file_abs_path)
+            page.locator(picker_iframe_sel).first.wait_for(state="visible", timeout=15000)
         except Exception:
-            upload_btn.first.click(force=True, timeout=4000)
-            time.sleep(0.8)
-            file_inputs = page.locator('input[type="file"]')
-            if file_inputs.count() == 0:
-                for frame in page.frames:
-                    f_inp = frame.locator('input[type="file"]')
-                    if f_inp.count() > 0:
-                        file_inputs = f_inp
-                        break
-            if file_inputs.count() == 0:
-                raise RuntimeError(
-                    "Dialog upload file tidak terbuka dan input[type='file'] tidak ditemukan."
+            # Coba klik ulang sekali jika klik pertama belum memicu modal
+            _check_pause()
+            upload_btn.first.click(force=True, timeout=5000)
+            page.locator(picker_iframe_sel).first.wait_for(state="visible", timeout=15000)
+
+        picker = page.frame_locator(picker_iframe_sel).first
+        jel_btn = picker.locator('button, div[role="button"]').filter(
+            has_text=re.compile(r"jelajah|browse|pilih file|select files|select a file", re.I)
+        )
+        jel_btn.first.wait_for(state="visible", timeout=15000)
+        _check_pause()
+
+        # 4. Klik "Jelajah" / "Browse" dengan expect_file_chooser & tunggu upload ke Google Drive selesai
+        try:
+            with page.expect_response(lambda r: "upload/drive" in r.url, timeout=30000):
+                with page.expect_file_chooser(timeout=12000) as fc_info:
+                    jel_btn.first.click(timeout=5000)
+                fc_info.value.set_files(file_abs_path)
+        except Exception:
+            # Fallback jika expect_response timeout (misal koneksi lambat / format endpoint berbeda)
+            try:
+                with page.expect_file_chooser(timeout=10000) as fc_info:
+                    jel_btn.first.click(force=True, timeout=5000)
+                fc_info.value.set_files(file_abs_path)
+            except Exception:
+                pass
+
+        # 5. Tunggu hingga 4 detik untuk auto-close Picker; jika masih terbuka, pilih dari tab "Terbaru" -> "Sisipkan"
+        for _ in range(8):
+            _check_pause()
+            time.sleep(0.5)
+            dlg_vis = (
+                page.locator("div.picker-dialog").first.is_visible()
+                if page.locator("div.picker-dialog").count() > 0
+                else False
+            )
+            if not dlg_vis:
+                break
+
+        dlg_vis = (
+            page.locator("div.picker-dialog").first.is_visible()
+            if page.locator("div.picker-dialog").count() > 0
+            else False
+        )
+        if dlg_vis:
+            _check_pause()
+            rec_tab = picker.locator('[role="tab"], button, div').filter(
+                has_text=re.compile(r"^(terbaru|recent)$", re.I)
+            )
+            if rec_tab.count() > 0:
+                rec_tab.first.click(timeout=5000)
+                target_item = picker.get_by_text(file_name, exact=False).first
+                target_item.wait_for(state="visible", timeout=15000)
+                target_item.click(timeout=5000)
+                time.sleep(0.6)
+                ins_btn = picker.locator('button, div[role="button"]').filter(
+                    has_text=re.compile(r"^(sisipkan|insert|pilih|select)$", re.I)
                 )
-            file_inputs.first.set_input_files(file_abs_path)
+                if ins_btn.count() > 0:
+                    ins_btn.first.click(timeout=5000)
+                else:
+                    target_item.dblclick(timeout=5000)
+                time.sleep(1.0)
 
-    # Beri jeda awal agar proses upload dimulai oleh Google Form
-    time.sleep(1.2)
-
-    # Tunggu hingga 60 detik (120 x 0.5s) sampai file terdeteksi & selesai diunggah
+    # 6. Verifikasi hingga 30 detik (60 x 0.5s) sampai nama file / tombol hapus muncul di blok pertanyaan
     verified = False
-    for _ in range(120):
+    for _ in range(60):
+        _check_pause()
         try:
             if page.is_closed():
                 raise RuntimeError("Halaman browser tertutup saat proses upload foto berlangsung.")
             block_txt = norm_text(question_block.inner_text())
-            page_txt = norm_text(page.inner_text("body"))
         except Exception:
             block_txt = ""
-            page_txt = ""
 
-        has_file_name = (file_name_norm in block_txt) or (file_name_norm in page_txt)
-        has_done_marker = any(
-            k in block_txt or k in page_txt
-            for k in ["uploaded", "terunggah", "remove", "hapus"]
+        has_remove_ctrl = False
+        try:
+            rem_cnt = question_block.locator(
+                '[aria-label*="remove" i], [aria-label*="hapus" i], [aria-label*="delete" i]'
+            ).count()
+            has_remove_ctrl = rem_cnt > 0
+        except Exception:
+            has_remove_ctrl = False
+
+        has_file_name = file_name_norm in block_txt
+        has_done_marker = has_remove_ctrl or any(
+            k in block_txt for k in ["uploaded", "terunggah", "remove", "hapus"]
         )
         still_uploading = any(
-            k in block_txt
-            for k in ["uploading", "mengunggah", "cancel", "batal"]
+            k in block_txt for k in ["uploading", "mengunggah", "memproses"]
         )
 
         if (has_file_name or has_done_marker) and not still_uploading:
             verified = True
-            # Jeda stabilisasi singkat agar Google Form selesai mengikat ID file sebelum Next/Submit
             time.sleep(0.4)
             break
 
@@ -395,7 +559,7 @@ def upload_and_verify_file(page, question_block, raw_val: str, file_abs_path: st
 
     if not verified:
         raise RuntimeError(
-            f"Upload file '{file_name}' timeout (menunggu 60 detik) atau belum terkonfirmasi pada form."
+            f"Upload file '{file_name}' timeout atau belum terkonfirmasi pada form."
         )
 
     return f"Terupload & terverifikasi: {file_name} ({file_size_kb} KB)"
@@ -762,40 +926,59 @@ def _get_slide_signature(page) -> str:
 
 
 def click_next_slide_safe(page) -> bool:
-    next_btn = page.locator('div[role="button"], button').filter(
-        has_text=re.compile(r"^(next|berikutnya|lanjutkan|continue)$", re.I)
-    )
+    next_re = re.compile(r"^(next|berikutnya|lanjutkan|continue)$", re.I)
+    submit_or_back_re = re.compile(r"^(submit|kirim|back|kembali)$", re.I)
+
+    next_btn = page.locator('div[role="button"], button').filter(has_text=next_re)
     if next_btn.count() == 0:
         return False
 
     prev_sig = _get_slide_signature(page)
     prev_url = page.url
 
-    for _ in range(3):
-        try:
-            next_btn.first.scroll_into_view_if_needed(timeout=2000)
-        except Exception:
-            pass
-        time.sleep(0.3)
+    for attempt in range(3):
+        _check_pause()
+        cur_next = page.locator('div[role="button"], button').filter(has_text=next_re)
+        if cur_next.count() == 0:
+            # Tombol Berikutnya sudah hilang -> cek apakah sudah di slide baru
+            if page.locator('div[role="listitem"]').count() > 0:
+                time.sleep(0.3)
+                return True
+            return False
 
         try:
-            next_btn.first.click(force=True, timeout=3000)
+            cur_next.first.scroll_into_view_if_needed(timeout=2000)
+        except Exception:
+            pass
+        time.sleep(0.25)
+
+        try:
+            cur_next.first.click(force=True, timeout=3000)
         except Exception:
             try:
-                next_btn.first.dispatch_event("click")
+                cur_next.first.dispatch_event("click")
             except Exception:
                 continue
 
-        for _ in range(30):
+        for _ in range(35):
+            _check_pause()
             time.sleep(0.2)
             try:
                 if page.is_closed():
                     return False
+                items_cnt = page.locator('div[role="listitem"]').count()
+                if items_cnt == 0:
+                    continue
                 cur_sig = _get_slide_signature(page)
-                if page.locator('div[role="listitem"]').count() > 0 and (
-                    cur_sig != prev_sig or page.url != prev_url
+                has_next_now = page.locator('div[role="button"], button').filter(has_text=next_re).count() > 0
+                has_sub_or_back = page.locator('div[role="button"], button').filter(has_text=submit_or_back_re).count() > 0
+
+                if (
+                    (cur_sig and prev_sig and cur_sig != prev_sig)
+                    or (page.url != prev_url)
+                    or (not has_next_now and has_sub_or_back)
                 ):
-                    time.sleep(0.3)
+                    time.sleep(0.4)
                     return True
             except Exception:
                 time.sleep(0.15)
@@ -844,8 +1027,17 @@ def form_has_existing_content(page) -> bool:
             except Exception:
                 continue
 
+        aria_remove = page.locator('[aria-label*="remove" i], [aria-label*="hapus" i]')
+        if aria_remove.count() > 0:
+            for i in range(aria_remove.count()):
+                try:
+                    if aria_remove.nth(i).is_visible():
+                        return True
+                except Exception:
+                    continue
+
         body_txt = norm_text(page.inner_text("body"))
-        if any(k in body_txt for k in ["draft saved", "draf tersimpan", "terunggah", "uploaded"]):
+        if any(k in body_txt for k in ["draft saved", "draf disimpan", "draf tersimpan", "terunggah", "uploaded"]):
             return True
     except Exception:
         pass
@@ -862,14 +1054,22 @@ def try_clear_saved_draft(page) -> bool:
     )
     if clear_btn.count() > 0:
         try:
-            clear_btn.first.click(force=True, timeout=2000)
-            time.sleep(0.6)
-            confirm_btn = page.locator('div[role="button"], button').filter(
-                has_text=re.compile(r"^(clear form|kosongkan formulir|ya|yes|ok|reset)$", re.I)
-            )
+            clear_btn.first.scroll_into_view_if_needed(timeout=3000)
+            time.sleep(0.2)
+            clear_btn.first.click(timeout=3000)
+            time.sleep(0.7)
+            dlg = page.locator('div[role="dialog"], div[role="alertdialog"]')
+            if dlg.count() > 0:
+                confirm_btn = dlg.locator('div[role="button"], button').filter(
+                    has_text=re.compile(r"^(clear form|kosongkan formulir|ya|yes|ok|reset)$", re.I)
+                )
+            else:
+                confirm_btn = page.locator('div[role="button"], button').filter(
+                    has_text=re.compile(r"^(clear form|kosongkan formulir|ya|yes|ok|reset)$", re.I)
+                )
             if confirm_btn.count() > 0:
-                confirm_btn.last.click(force=True, timeout=2000)
-                time.sleep(0.8)
+                confirm_btn.last.click(timeout=3000)
+                time.sleep(1.2)
             return True
         except Exception:
             return False
@@ -879,6 +1079,7 @@ def try_clear_saved_draft(page) -> bool:
 
 def wait_for_form_or_login(page):
     for _ in range(40):
+        _check_pause()
         try:
             if page.locator('div[role="listitem"]').count() > 0 and "accounts.google.com" not in page.url:
                 return "ready"
@@ -892,6 +1093,7 @@ def wait_for_form_or_login(page):
 
         if "accounts.google.com" in page.url or ("sign in" in body_txt and "google" in body_txt):
             for _ in range(120):
+                _check_pause()
                 time.sleep(1.0)
                 if "accounts.google.com" not in page.url and page.locator('div[role="listitem"]').count() > 0:
                     return "ready"
@@ -910,6 +1112,7 @@ def submit_via_playwright(
     playwright_instance=None,
     cdp_browser=None,
     is_last_row: bool = False,
+    screenshot_path: str = "",
 ):
     resolved_files = {}
     for item in mappings:
@@ -940,6 +1143,7 @@ def submit_via_playwright(
     def _run_with_playwright(pw):
         page = None
         keep_page_open = True  # Tetap buka tab form untuk baris berikutnya, kecuali is_last_row
+        succeeded = False
         try:
             field_logs.append("[DEBUG] Memulai koneksi ke Chrome CDP...")
             browser = cdp_browser or pw.chromium.connect_over_cdp(CDP_URL, timeout=6000)
@@ -987,17 +1191,10 @@ def submit_via_playwright(
             except Exception:
                 pass
             
-            # Navigasi ke form
-            current_url = page.url
-            if "docs.google.com/forms" not in current_url or "viewform" not in current_url:
-                field_logs.append(f"[DEBUG] Navigasi ke form di tab")
-                page.goto(viewform_url, wait_until="domcontentloaded", timeout=35000)
-                field_logs.append(f"[DEBUG] Navigasi selesai: {page.url[:80]}")
-            else:
-                field_logs.append(f"[DEBUG] Sudah di halaman form: {current_url[:80]}")
-                # Refresh ringan untuk memastikan state bersih
-                page.reload(wait_until="domcontentloaded", timeout=35000)
-                field_logs.append("[DEBUG] Reload selesai")
+            # Selalu navigasi bersih ke viewform_url agar state bersih (tidak tersisa modal/slide 2 dari baris sebelumnya)
+            field_logs.append("[DEBUG] Navigasi bersih ke form di tab")
+            page.goto(viewform_url, wait_until="domcontentloaded", timeout=35000)
+            field_logs.append(f"[DEBUG] Navigasi selesai: {page.url[:80]}")
 
             state = wait_for_form_or_login(page)
             if state == "login_timeout":
@@ -1035,6 +1232,7 @@ def submit_via_playwright(
                 ]
 
                 for slide_local_idx, item in enumerate(slide_items):
+                    _check_pause()
                     # Cek page sebelum setiap field
                     if page.is_closed():
                         return False, f"Halaman browser tertutup saat mengisi Slide {current_slide}.", field_logs
@@ -1159,6 +1357,7 @@ def submit_via_playwright(
             else:
                 field_logs.append("Siap lanjut ke baris berikutnya")
 
+            succeeded = True
             return True, "Terkirim & terkonfirmasi halaman sukses Google Form", field_logs
         except Exception as e:
             err_msg = str(e)
@@ -1168,6 +1367,14 @@ def submit_via_playwright(
             # Saat exception: keep_page_open=False → finally akan close page
             return False, f"Playwright error: {err_msg}", field_logs
         finally:
+            # Ambil screenshot otomatis jika baris gagal dan halaman masih terbuka
+            if not succeeded and screenshot_path and page and not page.is_closed():
+                try:
+                    os.makedirs(os.path.dirname(screenshot_path), exist_ok=True)
+                    page.screenshot(path=screenshot_path, full_page=True)
+                    field_logs.append(f"Screenshot error tersimpan: {os.path.basename(screenshot_path)}")
+                except Exception:
+                    pass
             # Cleanup: tutup tab form tapi jangan sent tab Flask
             # Hanya close kalau keep_page_open=False (baris terakhir atau error)
             if not keep_page_open and page and not page.is_closed():
@@ -1183,6 +1390,71 @@ def submit_via_playwright(
 
     with sync_playwright() as p:
         return _run_with_playwright(p)
+
+
+@app.before_request
+def require_login():
+    if not AUTH_ENABLED:
+        return None
+    path = request.path or "/"
+    if (
+        path == "/login"
+        or path.startswith("/static/")
+        or path in ("/api/health", "/api/auth/login", "/api/auth/logout", "/api/auth/status")
+    ):
+        return None
+    if session.get("authenticated") is True:
+        return None
+    if path.startswith("/api/") or path in ("/preview-excel", "/run-all", "/run-start", "/download-log"):
+        return jsonify({"ok": False, "error": "Sesi habis atau belum login. Silakan login terlebih dahulu."}), 401
+    return redirect(url_for("login_page"))
+
+
+def _is_admin() -> bool:
+    if not AUTH_ENABLED:
+        return True
+    return session.get("role", "admin") == "admin"
+
+
+@app.route("/login", methods=["GET"])
+def login_page():
+    if not AUTH_ENABLED or session.get("authenticated") is True:
+        return redirect(url_for("index"))
+    return render_template("login.html")
+
+
+@app.route("/api/auth/status", methods=["GET"])
+def api_auth_status():
+    return jsonify({
+        "ok": True,
+        "enabled": AUTH_ENABLED,
+        "authenticated": (not AUTH_ENABLED) or (session.get("authenticated") is True),
+        "user": session.get("user", "") if session.get("authenticated") else "",
+        "role": session.get("role", "admin") if (not AUTH_ENABLED or session.get("authenticated")) else "",
+    })
+
+
+@app.route("/api/auth/login", methods=["POST"])
+def api_auth_login():
+    if not AUTH_ENABLED:
+        return jsonify({"ok": True, "success": True, "role": "admin"})
+    data = request.get_json(silent=True) or {}
+    username = str(data.get("username") or "").strip()
+    password = str(data.get("password") or "")
+    matched = verify_user_credentials(username, password, APP_USER, APP_PASS, USERS_FILE)
+    if matched:
+        session.permanent = True
+        session["authenticated"] = True
+        session["user"] = matched["username"]
+        session["role"] = matched["role"]
+        return jsonify({"ok": True, "success": True, "user": matched["username"], "role": matched["role"]})
+    return jsonify({"ok": False, "success": False, "error": "ID / Username atau password salah."}), 401
+
+
+@app.route("/api/auth/logout", methods=["POST"])
+def api_auth_logout():
+    session.clear()
+    return jsonify({"ok": True, "success": True})
 
 
 @app.route("/")
@@ -1610,6 +1882,773 @@ def _run_all_impl():
         "lewat": lewat_count,
         "results": results
     })
+
+
+# ==========================================================================
+# FITUR 1: AUTO-SCAN / AUTO-DETECT GOOGLE FORM
+# ==========================================================================
+@app.route("/api/scan-form", methods=["POST"])
+def api_scan_form():
+    data = request.get_json(silent=True) or {}
+    raw_url = (data.get("form_url") or "").strip()
+    excel_columns = data.get("excel_columns") or []
+    if not raw_url or not re.match(r"^https?://", raw_url, re.I):
+        return jsonify({"ok": False, "error": "Masukkan Link Google Form yang valid terlebih dahulu."}), 400
+
+    view_url = normalize_form_url(raw_url, mode="viewform")
+    fields = []
+    source = "http"
+
+    # 1. Coba fetch HTML langsung (cepat, cocok untuk form publik)
+    try:
+        resp = requests.get(
+            view_url,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+            timeout=15,
+            allow_redirects=True,
+        )
+        if resp.status_code == 200 and "accounts.google.com" not in resp.url:
+            fields = parse_fb_public_load_data(resp.text)
+    except Exception:
+        fields = []
+
+    # 2. Fallback ke Chrome CDP (untuk form yang mewajibkan login Google)
+    if not fields and is_cdp_reachable():
+        source = "cdp"
+        pw_ctx = None
+        temp_page = None
+        try:
+            pw_ctx = sync_playwright().start()
+            browser = pw_ctx.chromium.connect_over_cdp(CDP_URL, timeout=6000)
+            if browser.contexts:
+                ctx = browser.contexts[0]
+                temp_page = ctx.new_page()
+                temp_page.goto(view_url, wait_until="domcontentloaded", timeout=25000)
+                time.sleep(1.2)
+                if "accounts.google.com" not in temp_page.url:
+                    fields = parse_fb_public_load_data(temp_page.content())
+        except Exception:
+            fields = []
+        finally:
+            if temp_page and not temp_page.is_closed():
+                try:
+                    temp_page.close()
+                except Exception:
+                    pass
+            if pw_ctx is not None:
+                try:
+                    pw_ctx.stop()
+                except Exception:
+                    pass
+
+    if not fields:
+        return jsonify({
+            "ok": False,
+            "error": (
+                "Gagal memindai field form secara otomatis. "
+                "Pastikan link benar dan jika form wajib login Google, login dulu di Chrome CDP."
+            ),
+        }), 400
+
+    max_slides = max((f.get("slide", 1) for f in fields), default=1)
+    for f in fields:
+        f["excel_col"] = auto_match_excel_col(f.get("title", ""), excel_columns)
+
+    return jsonify({
+        "ok": True,
+        "source": source,
+        "max_slides": max_slides,
+        "fields": fields,
+    })
+
+
+# ==========================================================================
+# FITUR 4: VALIDASI PRA-EKSEKUSI (PRE-CHECK / DRY RUN)
+# ==========================================================================
+@app.route("/api/precheck", methods=["POST"])
+def api_precheck():
+    data = request.get_json(silent=True) or {}
+    raw_url = (data.get("form_url") or "").strip()
+    mappings = data.get("mappings") or []
+    row_indices = data.get("row_indices")  # optional list of 1-based row numbers
+
+    errors = []
+    warnings = []
+
+    if not raw_url or not re.match(r"^https?://", raw_url, re.I):
+        errors.append("Link Google Form kosong atau tidak valid (harus diawali https://).")
+
+    if not is_cdp_reachable():
+        errors.append(f"Chrome CDP (port {CDP_PORT}) belum aktif.")
+
+    valid_mappings = [
+        m for m in mappings
+        if (m.get("entry_id") or "").strip() and (m.get("excel_col") or "").strip()
+    ]
+    if not valid_mappings:
+        errors.append("Belum ada mapping field yang lengkap (Entry ID + Kolom Excel).")
+
+    excel_path = os.path.join(app.config["UPLOAD_FOLDER"], "data_nasabah_aktif.xlsx")
+    total_rows = 0
+    selected_count = 0
+    empty_rows = 0
+    missing_files = []
+
+    if not os.path.exists(excel_path):
+        errors.append("File Excel belum diunggah.")
+    else:
+        try:
+            df = pd.read_excel(excel_path, dtype=str).fillna("")
+            df.columns = [str(c).strip() for c in df.columns]
+            total_rows = len(df)
+            excel_cols_set = set(df.columns)
+
+            for m in valid_mappings:
+                col = m["excel_col"].strip()
+                if col not in excel_cols_set:
+                    errors.append(f"Kolom Excel '{col}' (untuk {m['entry_id']}) tidak ditemukan di file Excel.")
+
+            target_idx_set = None
+            if isinstance(row_indices, list) and len(row_indices) > 0:
+                target_idx_set = {int(x) for x in row_indices if str(x).isdigit()}
+
+            for idx, row in df.iterrows():
+                row_num = idx + 1
+                if target_idx_set is not None and row_num not in target_idx_set:
+                    continue
+                selected_count += 1
+                row_map = {str(k).strip(): clean_cell_value(v) for k, v in row.items()}
+                vals = [row_map.get(m["excel_col"].strip(), "") for m in valid_mappings]
+                if all(v == "" for v in vals):
+                    empty_rows += 1
+                    continue
+                for m in valid_mappings:
+                    if (m.get("field_type") or "").lower() == "file":
+                        raw_f = row_map.get(m["excel_col"].strip(), "")
+                        if raw_f and not resolve_file_path(raw_f):
+                            missing_files.append(f"Baris {row_num}: '{raw_f}'")
+
+            if selected_count == 0:
+                errors.append("Tidak ada baris data yang dipilih untuk dieksekusi.")
+            if empty_rows > 0:
+                warnings.append(f"Ada {empty_rows} baris kosong yang akan dilewati otomatis.")
+            if missing_files:
+                sample = ", ".join(missing_files[:8])
+                extra = f" (+{len(missing_files) - 8} lainnya)" if len(missing_files) > 8 else ""
+                errors.append(f"File upload tidak ditemukan di folder foto/: {sample}{extra}")
+        except Exception as e:
+            errors.append(f"Gagal membaca Excel: {e}")
+
+    return jsonify({
+        "ok": True,
+        "ready": len(errors) == 0,
+        "errors": errors,
+        "warnings": warnings,
+        "stats": {
+            "total_excel_rows": total_rows,
+            "selected_rows": selected_count,
+            "empty_rows": empty_rows,
+            "mapping_count": len(valid_mappings),
+            "missing_files_count": len(missing_files),
+        },
+    })
+
+
+# ==========================================================================
+# FITUR 7: EXPORT / IMPORT TEMPLATE JSON
+# ==========================================================================
+@app.route("/api/templates/export", methods=["GET"])
+def api_export_templates():
+    templates = load_templates()
+    content = json.dumps(templates, indent=2, ensure_ascii=False)
+    return Response(
+        content,
+        mimetype="application/json",
+        headers={"Content-Disposition": "attachment; filename=templates_gform_export.json"},
+    )
+
+
+@app.route("/api/templates/import", methods=["POST"])
+def api_import_templates():
+    imported = None
+    if "file" in request.files:
+        f = request.files["file"]
+        try:
+            imported = json.load(f.stream)
+        except Exception as e:
+            return jsonify({"ok": False, "error": f"File JSON tidak valid: {e}"}), 400
+    else:
+        body = request.get_json(silent=True)
+        imported = body.get("templates") if isinstance(body, dict) else body
+
+    if not isinstance(imported, list):
+        return jsonify({"ok": False, "error": "Format import harus berupa JSON array template."}), 400
+
+    existing = load_templates()
+    by_id = {t.get("id"): t for t in existing if t.get("id")}
+    added = 0
+
+    for item in imported:
+        if not isinstance(item, dict):
+            continue
+        name = (item.get("name") or "").strip()
+        if not name:
+            continue
+        tid = (item.get("id") or "").strip() or (
+            "".join(ch if ch.isalnum() else "_" for ch in name.lower()).strip("_") + f"_{int(time.time())}"
+        )
+        raw_url = (item.get("form_url") or "").strip()
+        clean_tpl = {
+            "id": tid,
+            "name": name,
+            "form_url": normalize_form_url(raw_url, mode="formResponse") if raw_url else "",
+            "max_slides": max(1, min(int(item.get("max_slides") or 5), 50)),
+            "mappings": item.get("mappings") if isinstance(item.get("mappings"), list) else [],
+        }
+        by_id[tid] = clean_tpl
+        added += 1
+
+    merged = list(by_id.values())
+    save_templates(merged)
+    return jsonify({"ok": True, "imported_count": added, "templates": merged})
+
+
+# ==========================================================================
+# FITUR 5: BATCH FOTO MANAGER VIA WEB UI
+# ==========================================================================
+@app.route("/api/foto", methods=["GET"])
+def api_list_foto():
+    files = []
+    if os.path.isdir(FOTO_FOLDER):
+        for fname in sorted(os.listdir(FOTO_FOLDER)):
+            if fname.startswith("."):
+                continue
+            fpath = os.path.join(FOTO_FOLDER, fname)
+            if os.path.isfile(fpath):
+                st = os.stat(fpath)
+                files.append({
+                    "name": fname,
+                    "size_kb": round(st.st_size / 1024, 1),
+                    "modified": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M"),
+                })
+    return jsonify({"ok": True, "files": files})
+
+
+@app.route("/api/foto/upload", methods=["POST"])
+def api_upload_foto():
+    uploaded = request.files.getlist("files")
+    if not uploaded:
+        return jsonify({"ok": False, "error": "Pilih minimal satu file untuk diunggah."}), 400
+
+    saved = []
+    for f in uploaded:
+        if not f or not f.filename:
+            continue
+        safe_name = os.path.basename(f.filename).strip()
+        if not safe_name or safe_name.startswith("."):
+            continue
+        f.save(os.path.join(FOTO_FOLDER, safe_name))
+        saved.append(safe_name)
+
+    return jsonify({"ok": True, "uploaded": saved, "count": len(saved)})
+
+
+@app.route("/api/foto/delete", methods=["POST"])
+def api_delete_foto():
+    data = request.get_json(silent=True) or {}
+    fname = os.path.basename((data.get("name") or "").strip())
+    if not fname or fname.startswith("."):
+        return jsonify({"ok": False, "error": "Nama file tidak valid."}), 400
+    target = os.path.join(FOTO_FOLDER, fname)
+    if not os.path.isfile(target):
+        return jsonify({"ok": False, "error": "File tidak ditemukan."}), 404
+    try:
+        os.remove(target)
+        return jsonify({"ok": True, "deleted": fname})
+    except Exception as e:
+        return jsonify({"ok": False, "error": f"Gagal menghapus file: {e}"}), 500
+
+
+# ==========================================================================
+# FITUR 2, 3, 6, 8, 9, 10: LIVE BACKGROUND RUNNER + PAUSE/STOP + RETRY + SCREENSHOT + HISTORY + NOTIFY
+# ==========================================================================
+def _append_job_log(text: str, cls: str = "log-info"):
+    with JOB_LOCK:
+        JOB_STATE["logs"].append({"text": text, "cls": cls})
+        if len(JOB_STATE["logs"]) > 2000:
+            JOB_STATE["logs"] = JOB_STATE["logs"][-2000:]
+
+
+def _background_run_worker(
+    session_id: str,
+    template_name: str,
+    view_url: str,
+    mappings_snapshot: list,
+    delay_sec: float,
+    max_slides: int,
+    row_indices_filter: list,
+):
+    pw_ctx = None
+    cdp_browser = None
+    results = []
+    screenshot_on_err = load_settings(SETTINGS_FILE).get("screenshot_on_error", True)
+
+    try:
+        excel_path = os.path.join(app.config["UPLOAD_FOLDER"], "data_nasabah_aktif.xlsx")
+        df = pd.read_excel(excel_path, dtype=str).fillna("")
+        df.columns = [str(c).strip() for c in df.columns]
+
+        target_rows = []
+        if row_indices_filter:
+            idx_set = set(row_indices_filter)
+            for idx, row in df.iterrows():
+                if (idx + 1) in idx_set:
+                    target_rows.append((idx + 1, row))
+        else:
+            for idx, row in df.iterrows():
+                target_rows.append((idx + 1, row))
+
+        with JOB_LOCK:
+            JOB_STATE["total"] = len(target_rows)
+
+        _append_job_log(
+            f"[RUN] Memulai {len(target_rows)} baris | Slide maks: {max_slides} | Jeda: {delay_sec}s",
+            "log-run",
+        )
+
+        cdp_ok, cdp_msg = ensure_chrome_cdp_running(start_url=view_url, wait_seconds=5)
+        if not cdp_ok:
+            with JOB_LOCK:
+                JOB_STATE["error"] = cdp_msg
+            _append_job_log(f"[ERROR] {cdp_msg}", "log-err")
+            return
+
+        pw_ctx = sync_playwright().start()
+        try:
+            if is_cdp_reachable():
+                cdp_browser = pw_ctx.chromium.connect_over_cdp(CDP_URL, timeout=6000)
+        except Exception:
+            cdp_browser = None
+
+        total_target = len(target_rows)
+        for pos, (row_num, row) in enumerate(target_rows):
+            # Tunggu jika sedang Pause
+            _check_pause()
+
+            waktu = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            row_map = {str(k).strip(): clean_cell_value(v) for k, v in row.items()}
+
+            identitas_parts = []
+            for key_candidate in ["Nama Nasabah", "Norek", "NIP", "Nama PIC"]:
+                if row_map.get(key_candidate):
+                    identitas_parts.append(f"{key_candidate}: {row_map[key_candidate]}")
+            if not identitas_parts:
+                for col_k, col_v in row_map.items():
+                    if col_v:
+                        identitas_parts.append(f"{col_k}: {col_v}")
+                    if len(identitas_parts) >= 2:
+                        break
+            identitas = " | ".join(identitas_parts[:2]) or f"Baris {row_num}"
+
+            with JOB_LOCK:
+                JOB_STATE["current_row"] = row_num
+                JOB_STATE["current_identitas"] = identitas
+
+            row_mappings = copy.deepcopy(mappings_snapshot)
+            payload = {}
+            for item in row_mappings:
+                val = row_map.get(item["excel_col"], "")
+                if item["field_type"] in ("checkbox", "grid_checkbox") and val:
+                    parts = split_multi_values(val)
+                    payload[item["entry_id"]] = parts[0] if len(parts) == 1 else parts
+                else:
+                    payload[item["entry_id"]] = val
+
+            payload_ringkas = ", ".join(
+                f"[S{m['slide']}]{m['entry_id']}={row_map.get(m['excel_col'], '')}"
+                for m in row_mappings
+            )
+
+            screenshot_file = ""
+            if all((v == "" or v == []) for v in payload.values()):
+                item_res = {
+                    "waktu": waktu,
+                    "baris": row_num,
+                    "identitas": identitas,
+                    "mode": "SKIP",
+                    "status": "LEWATI",
+                    "http_code": "-",
+                    "detail": "Baris kosong / semua field kosong",
+                    "field_details": [],
+                    "screenshot": "",
+                    "payload_ringkas": payload_ringkas,
+                }
+            else:
+                if cdp_browser is None and is_cdp_reachable():
+                    try:
+                        cdp_browser = pw_ctx.chromium.connect_over_cdp(CDP_URL, timeout=5000)
+                    except Exception:
+                        cdp_browser = None
+
+                ss_name = f"err_{session_id}_row{row_num}.png"
+                ss_full = os.path.join(SCREENSHOTS_DIR, ss_name) if screenshot_on_err else ""
+
+                ok, detail_msg, f_logs = submit_via_playwright(
+                    view_url,
+                    row_mappings,
+                    row_map,
+                    max_slides=max_slides,
+                    playwright_instance=pw_ctx,
+                    cdp_browser=cdp_browser,
+                    is_last_row=(pos == total_target - 1),
+                    screenshot_path=ss_full,
+                )
+                if not ok and ss_full and os.path.isfile(ss_full):
+                    screenshot_file = ss_name
+                if delay_sec > 0:
+                    f_logs.append(f"Jeda antar baris diterapkan: {delay_sec:.1f} detik")
+
+                item_res = {
+                    "waktu": waktu,
+                    "baris": row_num,
+                    "identitas": identitas,
+                    "mode": "PLAYWRIGHT",
+                    "status": "BERHASIL" if ok else "GAGAL",
+                    "http_code": "BROWSER",
+                    "detail": detail_msg,
+                    "field_details": f_logs,
+                    "screenshot": screenshot_file,
+                    "payload_ringkas": payload_ringkas,
+                }
+
+            results.append(item_res)
+            log_cls = "log-ok" if item_res["status"] == "BERHASIL" else ("log-skip" if item_res["status"] == "LEWATI" else "log-err")
+            _append_job_log(
+                f"[{item_res['waktu']}] Baris {row_num} ({identitas}) [{item_res['mode']}] -> {item_res['status']} | {item_res['detail']}",
+                log_cls,
+            )
+            for fd in item_res.get("field_details", []):
+                _append_job_log(f"└─ {fd}", "log-sub")
+
+            with JOB_LOCK:
+                JOB_STATE["results"].append(item_res)
+                JOB_STATE["processed"] = len(results)
+                if item_res["status"] == "BERHASIL":
+                    JOB_STATE["sukses"] += 1
+                elif item_res["status"] == "LEWATI":
+                    JOB_STATE["lewat"] += 1
+                else:
+                    JOB_STATE["gagal"] += 1
+
+            if delay_sec > 0 and (pos + 1) < total_target:
+                time.sleep(delay_sec)
+    except Exception as e:
+        tb = traceback.format_exc()
+        try:
+            with open(CRASH_LOG, "a", encoding="utf-8") as f:
+                f.write(f"\n{'='*60}\n[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] CRASH di worker\n{tb}\n")
+        except Exception:
+            pass
+        with JOB_LOCK:
+            JOB_STATE["error"] = f"Error internal eksekusi: {e}"
+        _append_job_log(f"[ERROR] {e}", "log-err")
+    finally:
+        if pw_ctx is not None:
+            try:
+                if cdp_browser is not None:
+                    for ctx in cdp_browser.contexts:
+                        for pg in ctx.pages:
+                            try:
+                                if "docs.google.com/forms" in pg.url:
+                                    pg.close()
+                            except Exception:
+                                continue
+            except Exception:
+                pass
+            try:
+                pw_ctx.stop()
+            except Exception:
+                pass
+
+        finished_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        sukses_c = sum(1 for r in results if r["status"] == "BERHASIL")
+        lewat_c = sum(1 for r in results if r["status"] == "LEWATI")
+        gagal_c = len(results) - sukses_c - lewat_c
+
+        if results:
+            append_csv_logs(results)
+            hist_entry = {
+                "session_id": session_id,
+                "started_at": JOB_STATE.get("started_at", ""),
+                "finished_at": finished_at,
+                "template_name": template_name or "Manual",
+                "total": len(results),
+                "sukses": sukses_c,
+                "gagal": gagal_c,
+                "lewat": lewat_c,
+                "screenshots": [
+                    {"baris": r["baris"], "file": r["screenshot"], "detail": r["detail"]}
+                    for r in results if r.get("screenshot")
+                ],
+            }
+            save_history_entry(HISTORY_FILE, SESSIONS_DIR, hist_entry, results)
+
+        _append_job_log(
+            f"[SELESAI] Total: {len(results)} | Berhasil: {sukses_c} | Gagal: {gagal_c} | Lewati: {lewat_c}",
+            "log-run",
+        )
+
+        with JOB_LOCK:
+            JOB_STATE["running"] = False
+            JOB_STATE["paused"] = False
+            JOB_STATE["finished_at"] = finished_at
+
+        RUN_STATE["running"] = False
+        try:
+            RUN_LOCK.release()
+        except Exception:
+            pass
+
+
+@app.route("/run-start", methods=["POST"])
+def api_run_start():
+    if RUN_STATE["running"] or not RUN_LOCK.acquire(blocking=False):
+        return jsonify({"ok": False, "error": "Eksekusi lain sedang berjalan. Tunggu sampai selesai."}), 409
+
+    data = request.get_json(silent=True) or {}
+    raw_form_url = (data.get("form_url") or "").strip()
+    if not raw_form_url or not re.match(r"^https?://", raw_form_url, re.I):
+        RUN_LOCK.release()
+        return jsonify({"ok": False, "error": "Link Google Form wajib diisi dengan URL yang valid (https://...)."}), 400
+
+    mappings = data.get("mappings") or []
+    mappings_snapshot = []
+    for m in mappings:
+        eid = (m.get("entry_id") or "").strip()
+        ecol = (m.get("excel_col") or "").strip()
+        ftype = (m.get("field_type") or "short_text").strip().lower()
+        try:
+            slide_num = max(1, int(m.get("slide") or 1))
+        except Exception:
+            slide_num = 1
+        if eid and ecol:
+            mappings_snapshot.append({"entry_id": eid, "excel_col": ecol, "field_type": ftype, "slide": slide_num})
+
+    if not mappings_snapshot:
+        RUN_LOCK.release()
+        return jsonify({"ok": False, "error": "Mapping field belum diisi. Tambahkan minimal 1 mapping."}), 400
+
+    excel_path = os.path.join(app.config["UPLOAD_FOLDER"], "data_nasabah_aktif.xlsx")
+    if not os.path.exists(excel_path):
+        RUN_LOCK.release()
+        return jsonify({"ok": False, "error": "File Excel belum diunggah."}), 400
+
+    try:
+        delay_sec = max(0.0, min(float(data.get("delay_sec") or 0.5), 15.0))
+    except Exception:
+        delay_sec = 0.5
+    try:
+        max_slides = max(1, min(int(data.get("max_slides") or 10), 50))
+    except Exception:
+        max_slides = 10
+
+    row_indices_raw = data.get("row_indices")
+    row_indices_filter = []
+    if isinstance(row_indices_raw, list) and len(row_indices_raw) > 0:
+        row_indices_filter = sorted({int(x) for x in row_indices_raw if str(x).isdigit() and int(x) >= 1})
+
+    template_name = (data.get("template_name") or "").strip()
+    view_url = normalize_form_url(raw_form_url, mode="viewform")
+    session_id = datetime.now().strftime("%Y%m%d_%H%M%S")
+
+    PAUSE_EVENT.set()
+    RUN_STATE["running"] = True
+    RUN_STATE["started_at"] = datetime.now().strftime("%H:%M:%S")
+
+    with JOB_LOCK:
+        JOB_STATE.update({
+            "running": True,
+            "paused": False,
+            "session_id": session_id,
+            "template_name": template_name or "Manual",
+            "started_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "finished_at": "",
+            "total": 0,
+            "processed": 0,
+            "sukses": 0,
+            "gagal": 0,
+            "lewat": 0,
+            "current_row": 0,
+            "current_identitas": "",
+            "results": [],
+            "logs": [],
+            "error": "",
+        })
+
+    t = threading.Thread(
+        target=_background_run_worker,
+        args=(session_id, template_name, view_url, mappings_snapshot, delay_sec, max_slides, row_indices_filter),
+        daemon=True,
+    )
+    t.start()
+    return jsonify({"ok": True, "session_id": session_id})
+
+
+@app.route("/api/run-progress", methods=["GET"])
+def api_run_progress():
+    since_log = int(request.args.get("since_log", "0") or 0)
+    with JOB_LOCK:
+        logs_slice = JOB_STATE["logs"][since_log:]
+        return jsonify({
+            "ok": True,
+            "running": JOB_STATE["running"],
+            "paused": JOB_STATE["paused"],
+            "session_id": JOB_STATE["session_id"],
+            "template_name": JOB_STATE["template_name"],
+            "started_at": JOB_STATE["started_at"],
+            "finished_at": JOB_STATE["finished_at"],
+            "total": JOB_STATE["total"],
+            "processed": JOB_STATE["processed"],
+            "sukses": JOB_STATE["sukses"],
+            "gagal": JOB_STATE["gagal"],
+            "lewat": JOB_STATE["lewat"],
+            "current_row": JOB_STATE["current_row"],
+            "current_identitas": JOB_STATE["current_identitas"],
+            "results": list(JOB_STATE["results"]),
+            "logs": logs_slice,
+            "next_log_index": len(JOB_STATE["logs"]),
+            "error": JOB_STATE["error"],
+        })
+
+
+@app.route("/api/run-pause", methods=["POST"])
+def api_run_pause():
+    if not JOB_STATE["running"]:
+        return jsonify({"ok": False, "error": "Tidak ada eksekusi yang sedang berjalan."}), 400
+    with JOB_LOCK:
+        if PAUSE_EVENT.is_set():
+            PAUSE_EVENT.clear()
+            JOB_STATE["paused"] = True
+            now_paused = True
+        else:
+            PAUSE_EVENT.set()
+            JOB_STATE["paused"] = False
+            now_paused = False
+    if now_paused:
+        _append_job_log("[PAUSE] Eksekusi dijeda sementara.", "log-skip")
+    else:
+        _append_job_log("[RESUME] Eksekusi dilanjutkan.", "log-run")
+    return jsonify({"ok": True, "paused": now_paused})
+
+
+# ==========================================================================
+# FITUR 8 & 10: RIWAYAT EKSEKUSI & SCREENSHOT ERROR
+# ==========================================================================
+@app.route("/api/history", methods=["GET"])
+def api_get_history():
+    return jsonify({"ok": True, "history": load_history(HISTORY_FILE)})
+
+
+@app.route("/api/history/<session_id>/csv", methods=["GET"])
+def api_download_history_csv(session_id):
+    safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", session_id or "")
+    csv_path = os.path.join(SESSIONS_DIR, f"log_{safe_id}.csv")
+    if not safe_id or not os.path.isfile(csv_path):
+        return "File log sesi tidak ditemukan.", 404
+    return send_file(csv_path, as_attachment=True, download_name=f"log_gform_{safe_id}.csv")
+
+
+@app.route("/api/history/delete", methods=["POST"])
+def api_delete_history():
+    data = request.get_json(silent=True) or {}
+    sid = re.sub(r"[^a-zA-Z0-9_-]", "", (data.get("session_id") or ""))
+    hist = load_history(HISTORY_FILE)
+    filtered = [h for h in hist if h.get("session_id") != sid]
+    with open(HISTORY_FILE, "w", encoding="utf-8") as f:
+        json.dump(filtered, f, indent=2, ensure_ascii=False)
+    csv_path = os.path.join(SESSIONS_DIR, f"log_{sid}.csv")
+    if os.path.isfile(csv_path):
+        try:
+            os.remove(csv_path)
+        except Exception:
+            pass
+    return jsonify({"ok": True, "history": filtered})
+
+
+@app.route("/api/screenshots/<path:filename>", methods=["GET"])
+def api_get_screenshot(filename):
+    safe_name = os.path.basename(filename or "")
+    if not safe_name.endswith(".png"):
+        return "File tidak valid.", 400
+    full_path = os.path.join(SCREENSHOTS_DIR, safe_name)
+    if not os.path.isfile(full_path):
+        return "Screenshot tidak ditemukan.", 404
+    return send_file(full_path, mimetype="image/png")
+
+
+# ==========================================================================
+# FITUR 9: PENGATURAN SCREENSHOT & DIAGNOSTIK
+# ==========================================================================
+@app.route("/api/settings", methods=["GET"])
+def api_get_settings():
+    return jsonify({"ok": True, "settings": load_settings(SETTINGS_FILE), "is_admin": _is_admin()})
+
+
+@app.route("/api/settings", methods=["POST"])
+def api_save_settings():
+    if not _is_admin():
+        return jsonify({"ok": False, "error": "Hanya Admin yang dapat mengubah pengaturan."}), 403
+    data = request.get_json(silent=True) or {}
+    saved = save_settings(SETTINGS_FILE, data)
+    return jsonify({"ok": True, "settings": saved})
+
+
+# ==========================================================================
+# FITUR 11: MULTI-AKUN / MANAJEMEN USER
+# ==========================================================================
+@app.route("/api/users", methods=["GET"])
+def api_list_users():
+    if not _is_admin():
+        return jsonify({"ok": False, "error": "Hanya Admin yang dapat melihat daftar user."}), 403
+    users = [
+        {"username": APP_USER, "role": "admin", "source": "env", "created_at": "Default (.env)"}
+    ]
+    for u in load_users(USERS_FILE):
+        users.append({
+            "username": u.get("username", ""),
+            "role": u.get("role", "operator"),
+            "source": "db",
+            "created_at": u.get("created_at", ""),
+        })
+    return jsonify({"ok": True, "users": users})
+
+
+@app.route("/api/users/save", methods=["POST"])
+def api_save_user():
+    if not _is_admin():
+        return jsonify({"ok": False, "error": "Hanya Admin yang dapat menambah/mengubah user."}), 403
+    data = request.get_json(silent=True) or {}
+    uname = (data.get("username") or "").strip()
+    if uname.lower() == APP_USER.lower():
+        return jsonify({"ok": False, "error": "User default (.env) hanya dapat diubah melalui file .env."}), 400
+    ok, msg = upsert_user(USERS_FILE, uname, str(data.get("password") or ""), str(data.get("role") or "operator"))
+    if not ok:
+        return jsonify({"ok": False, "error": msg}), 400
+    return jsonify({"ok": True, "message": msg})
+
+
+@app.route("/api/users/delete", methods=["POST"])
+def api_delete_user():
+    if not _is_admin():
+        return jsonify({"ok": False, "error": "Hanya Admin yang dapat menghapus user."}), 403
+    data = request.get_json(silent=True) or {}
+    uname = (data.get("username") or "").strip()
+    if uname.lower() == APP_USER.lower():
+        return jsonify({"ok": False, "error": "User admin utama (.env) tidak dapat dihapus."}), 400
+    ok, msg = delete_user(USERS_FILE, uname)
+    if not ok:
+        return jsonify({"ok": False, "error": msg}), 404
+    return jsonify({"ok": True, "message": msg})
 
 
 if __name__ == "__main__":

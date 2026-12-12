@@ -9,8 +9,11 @@ env/
 # Environment & Local Config
 .env
 
-# Private Templates, Customer Data, Photos & Execution Logs (NEVER commit!)
+# Private Templates, Users, Settings, History, Customer Data, Photos & Logs (NEVER commit!)
 templates_gform.json
+users.json
+settings.json
+run_history.json
 data/
 uploads/*
 !uploads/.gitkeep

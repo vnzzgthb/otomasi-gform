@@ -8,7 +8,13 @@ Mendukung **Windows**, **macOS**, **Linux Desktop/Server**, serta **Docker & Doc
 
 ## Fitur Utama
 
-- **Manajemen Template Mapping:** Simpan, ubah, dan hapus konfigurasi mapping Google Form (Link Form, jumlah slide maksimal, daftar `entry.xxxx` & kolom Excel) secara lokal.
+- **Manajemen Template Mapping + Export/Import JSON:** Simpan, ubah, hapus, export, dan import konfigurasi mapping Google Form (Link Form, slide maksimal, `entry.xxxx` & kolom Excel) secara lokal.
+- **Auto-Scan Field Google Form:** Deteksi otomatis daftar pertanyaan, `entry.xxxx`, tipe field, dan nomor slide langsung dari link Google Form, serta auto-match ke kolom Excel.
+- **Progress Live, Jeda (Pause) & Ulangi Baris Gagal:** Eksekusi berjalan di background dengan progress bar real-time (aman dari timeout Cloudflare Tunnel), tombol Jeda/Lanjutkan, pilihan rentang/centang baris, serta tombol 1-klik **Ulangi Gagal**.
+- **Validasi Pra-Eksekusi (Pre-Check):** Cek kelengkapan link, status Chrome CDP, kecocokan kolom Excel, dan ketersediaan file di folder `foto/` sebelum menjalankan eksekusi.
+- **Galeri Foto (Batch Upload via Web UI):** Unggah banyak file/foto sekaligus langsung dari browser ke folder `foto/` — sangat praktis saat berjalan di Linux/Docker.
+- **Riwayat Sesi & Screenshot Error Otomatis:** Simpan riwayat setiap eksekusi lengkap dengan unduh CSV per sesi dan tangkapan layar otomatis jika ada baris yang gagal.
+- **Multi-User & Role (Admin / Operator):** Halaman login ID & Password dengan manajemen akun tambahan langsung dari menu **Pengaturan & User**.
 - **Dukungan Lengkap Tipe Pertanyaan Google Form:**
   - Jawaban singkat (`short_text`) & Paragraf (`paragraph`)
   - Pilihan ganda (`radio`), Kotak centang (`checkbox`), Drop-down (`dropdown`)
@@ -18,7 +24,7 @@ Mendukung **Windows**, **macOS**, **Linux Desktop/Server**, serta **Docker & Doc
   - Kisi pilihan ganda (`grid_radio`) & Petak kotak centang (`grid_checkbox`)
 - **Multi-Slide Otomatis:** Otomatis menekan tombol *Berikutnya / Next* antar halaman hingga tombol *Kirim / Submit* dan memverifikasi halaman konfirmasi sukses Google Form.
 - **Terhubung ke Chrome/Chromium CDP (Port 9222):** Mendukung Google Form publik maupun Google Form yang mewajibkan login akun Google (misalnya form dengan fitur Upload File).
-- **Antarmuka Modern (Frosted Aqua-Teal Glassmorphism):** Mendukung **Light Mode & Dark Mode**, indikator status Chrome CDP live, pratinjau tabel, log layar, serta ekspor log ke **CSV**.
+- **Antarmuka Modern (Frosted Aqua-Teal Glassmorphism):** Mendukung **Light Mode & Dark Mode**, halaman **Login (ID & Password)**, indikator status Chrome CDP live, pratinjau tabel, log layar, serta ekspor log ke **CSV**.
 - **Privasi Aman untuk Publik:** Repository ini **tidak menyertakan template bawaan, data Excel, foto, maupun sesi login Chrome**. Semua file pribadi otomatis diabaikan oleh `.gitignore`.
 
 ---
@@ -159,6 +165,22 @@ Lalu jalankan sesuai platform Anda:
   ```
 
 Endpoint monitoring/healthcheck tersedia di `GET /api/health`.
+
+---
+
+## Login Dashboard (ID & Password)
+
+Secara default, halaman login aktif saat aplikasi dibuka:
+- **ID / Username default:** `admin`
+- **Password default:** `gform123`
+
+Untuk mengganti ID & Password (atau menonaktifkan login), salin `.env.example` menjadi `.env` lalu ubah nilainya:
+```env
+AUTH_ENABLED=true
+APP_USER=admin
+APP_PASS=GantiDenganPasswordKuat123!
+```
+*(Set `AUTH_ENABLED=false` jika ingin langsung masuk ke dashboard tanpa halaman login.)*
 
 ---
 

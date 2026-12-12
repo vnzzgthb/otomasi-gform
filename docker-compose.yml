@@ -12,6 +12,10 @@ services:
       - CDP_PORT=9222
       - DATA_DIR=/app/data
       - TZ=${TZ:-Asia/Jakarta}
+      - AUTH_ENABLED=${AUTH_ENABLED:-true}
+      - APP_USER=${APP_USER:-admin}
+      - APP_PASS=${APP_PASS:-gform123}
+      - SECRET_KEY=${SECRET_KEY:-}
     volumes:
       - ./data:/app/data
       - ./uploads:/app/uploads
