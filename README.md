@@ -53,20 +53,28 @@ chmod +x install.sh
 - Membuat file `.env` dengan `SECRET_KEY` acak serta memberikan izin eksekusi (`chmod +x`) ke semua skrip.
 - **Auto-Start Otomatis (`systemd`):** Pada Linux (Ubuntu/Debian/Armbian), otomatis mendaftarkan & mengaktifkan service `otomasi-gform.service` agar aplikasi + Chrome CDP langsung menyala setiap kali device/STB dihidupkan atau restart.
 
-### Mengelola Layanan Auto-Start di Linux / Armbian
+### Mengelola Auto-Start Setelah Reboot di Linux / Armbian (via `.env`)
 
-Setelah `./install.sh` selesai, aplikasi sudah berjalan otomatis di background:
+Pengaturan auto-start aplikasi dan Cloudflare Tunnel dikontrol langsung lewat file **`.env`**:
+
+```env
+AUTOSTART_APP=true           # true = otomatis menyala saat reboot | false = manual
+AUTOSTART_CLOUDFLARE=false   # true = Cloudflare Tunnel otomatis menyala saat reboot | false = manual
+CLOUDFLARE_TUNNEL_TOKEN=eyJhIjoi...   # wajib diisi jika AUTOSTART_CLOUDFLARE=true
+```
+
+Setiap kali Anda mengubah nilai `true`/`false` di `.env`, cukup jalankan ulang **`./install.sh`** agar perubahan langsung diterapkan ke `systemd`:
 
 - **Cek status & log:**
   ```bash
-  sudo systemctl status otomasi-gform
+  sudo systemctl status otomasi-gform otomasi-gform-cloudflare --no-pager
   tail -n 20 ~/otomasi-gform/app.log
+  tail -n 20 ~/otomasi-gform/cloudflare.log
   ```
-- **Restart / Stop / Matikan auto-start:**
+- **Restart manual:**
   ```bash
   sudo systemctl restart otomasi-gform
-  sudo systemctl stop otomasi-gform
-  sudo systemctl disable otomasi-gform
+  sudo systemctl restart otomasi-gform-cloudflare
   ```
 - **Update dari GitHub di kemudian hari:**
   ```bash

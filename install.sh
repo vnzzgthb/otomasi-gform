@@ -118,17 +118,38 @@ fi
 
 chmod +x install.sh start.sh start-cloudflare.sh docker-entrypoint.sh 2>/dev/null || true
 
-# [6/6] Daftarkan auto-start systemd di Linux (Ubuntu/Debian/Armbian) agar otomatis jalan saat device dinyalakan
+# Muat konfigurasi .env untuk mengecek AUTOSTART_APP & AUTOSTART_CLOUDFLARE
+if [ -f ".env" ]; then
+  set -a
+  # shellcheck disable=SC1091
+  . ./.env
+  set +a
+fi
+
+is_true() {
+  case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in
+    1|true|yes|on) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+AUTOSTART_APP="${AUTOSTART_APP:-true}"
+AUTOSTART_CLOUDFLARE="${AUTOSTART_CLOUDFLARE:-false}"
+
+# [6/6] Kelola auto-start systemd di Linux (Ubuntu/Debian/Armbian) berdasarkan .env
 if [ "$(uname -s)" = "Linux" ] && command -v systemctl >/dev/null 2>&1 && [ -d "/run/systemd/system" ]; then
-  echo "[6/6] Mengaktifkan auto-start systemd (otomasi-gform.service)..."
+  echo "[6/6] Menerapkan pengaturan auto-start systemd dari .env..."
+  echo "      AUTOSTART_APP=${AUTOSTART_APP} | AUTOSTART_CLOUDFLARE=${AUTOSTART_CLOUDFLARE}"
   APP_DIR="$(pwd)"
   SERVICE_USER="${SUDO_USER:-$(id -un)}"
   SERVICE_GROUP="$(id -gn "$SERVICE_USER")"
   USER_HOME="$(getent passwd "$SERVICE_USER" | cut -d: -f6)"
   [ -z "$USER_HOME" ] && USER_HOME="$HOME"
 
-  SERVICE_TMP="$(mktemp)"
-  cat > "$SERVICE_TMP" <<EOF
+  # --- Service 1: Aplikasi Utama (Chrome CDP + Flask) ---
+  if is_true "$AUTOSTART_APP"; then
+    SERVICE_TMP="$(mktemp)"
+    cat > "$SERVICE_TMP" <<EOF
 [Unit]
 Description=Otomasi Google Form (Chrome CDP + Flask)
 After=network-online.target
@@ -151,28 +172,78 @@ StandardError=append:${APP_DIR}/app.log
 [Install]
 WantedBy=multi-user.target
 EOF
-
-  if run_as_root cp "$SERVICE_TMP" /etc/systemd/system/otomasi-gform.service; then
-    rm -f "$SERVICE_TMP"
-    # Hentikan instance manual lama agar tidak bentrok port 5000
-    pkill -f "app.py" 2>/dev/null || true
-    sleep 1
-    run_as_root systemctl daemon-reload
-    run_as_root systemctl enable otomasi-gform.service >/dev/null 2>&1 || true
-    run_as_root systemctl restart otomasi-gform.service || true
-    echo "      Auto-start aktif! Aplikasi otomatis menyala setiap device reboot."
+    if run_as_root cp "$SERVICE_TMP" /etc/systemd/system/otomasi-gform.service; then
+      rm -f "$SERVICE_TMP"
+      pkill -f "app.py" 2>/dev/null || true
+      sleep 1
+      run_as_root systemctl daemon-reload
+      run_as_root systemctl enable otomasi-gform.service >/dev/null 2>&1 || true
+      run_as_root systemctl restart otomasi-gform.service || true
+      echo "      [OK] otomasi-gform.service AKTIF (auto-start saat reboot)."
+    else
+      rm -f "$SERVICE_TMP"
+      echo "      [INFO] Lewati auto-start systemd (butuh akses sudo/root)."
+    fi
   else
-    rm -f "$SERVICE_TMP"
-    echo "      [INFO] Lewati auto-start systemd (butuh akses sudo/root)."
+    run_as_root systemctl disable --now otomasi-gform.service >/dev/null 2>&1 || true
+    echo "      [OFF] otomasi-gform.service DINONAKTIFKAN (AUTOSTART_APP=false)."
+  fi
+
+  # --- Service 2: Cloudflare Tunnel (Zero Trust) ---
+  if is_true "$AUTOSTART_CLOUDFLARE"; then
+    CF_BIN="$(command -v cloudflared 2>/dev/null || true)"
+    if [ -z "$CF_BIN" ]; then
+      echo "      [PERINGATAN] AUTOSTART_CLOUDFLARE=true tetapi 'cloudflared' belum terinstall."
+      echo "                   Install cloudflared dulu, lalu jalankan ulang ./install.sh."
+    elif [ -z "${CLOUDFLARE_TUNNEL_TOKEN:-}" ]; then
+      echo "      [PERINGATAN] AUTOSTART_CLOUDFLARE=true tetapi CLOUDFLARE_TUNNEL_TOKEN kosong di .env."
+      echo "                   Isi CLOUDFLARE_TUNNEL_TOKEN di .env, lalu jalankan ulang ./install.sh."
+    else
+      CF_TMP="$(mktemp)"
+      cat > "$CF_TMP" <<EOF
+[Unit]
+Description=Otomasi Google Form - Cloudflare Tunnel (Zero Trust)
+After=network-online.target otomasi-gform.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=${SERVICE_USER}
+Group=${SERVICE_GROUP}
+WorkingDirectory=${APP_DIR}
+EnvironmentFile=${APP_DIR}/.env
+ExecStart=/bin/bash -c 'exec ${CF_BIN} tunnel --no-autoupdate run --token "\$CLOUDFLARE_TUNNEL_TOKEN"'
+Restart=always
+RestartSec=5
+StandardOutput=append:${APP_DIR}/cloudflare.log
+StandardError=append:${APP_DIR}/cloudflare.log
+
+[Install]
+WantedBy=multi-user.target
+EOF
+      if run_as_root cp "$CF_TMP" /etc/systemd/system/otomasi-gform-cloudflare.service; then
+        rm -f "$CF_TMP"
+        run_as_root systemctl daemon-reload
+        run_as_root systemctl enable otomasi-gform-cloudflare.service >/dev/null 2>&1 || true
+        run_as_root systemctl restart otomasi-gform-cloudflare.service || true
+        echo "      [OK] otomasi-gform-cloudflare.service AKTIF (auto-start saat reboot)."
+      else
+        rm -f "$CF_TMP"
+        echo "      [INFO] Gagal memasang service Cloudflare (butuh akses sudo/root)."
+      fi
+    fi
+  else
+    run_as_root systemctl disable --now otomasi-gform-cloudflare.service >/dev/null 2>&1 || true
+    echo "      [OFF] otomasi-gform-cloudflare.service DINONAKTIFKAN (AUTOSTART_CLOUDFLARE=false)."
   fi
 fi
 
 echo ""
 echo "============================================================"
 echo "  [SELESAI] Instalasi 100% berhasil!"
-echo "  1. Cek status auto-start    : sudo systemctl status otomasi-gform"
-echo "  2. Restart aplikasi         : sudo systemctl restart otomasi-gform"
-echo "  3. Jalankan manual          : ./start.sh"
-echo "  4. Jalankan + Cloudflare    : ./start-cloudflare.sh"
+echo "  1. Cek status aplikasi      : sudo systemctl status otomasi-gform"
+echo "  2. Cek status Cloudflare    : sudo systemctl status otomasi-gform-cloudflare"
+echo "  3. Ubah auto-start on/off   : edit .env lalu jalankan ulang ./install.sh"
+echo "  4. Jalankan manual          : ./start.sh / ./start-cloudflare.sh"
 echo "  5. Login Google langsung di : Menu kiri 'Login Google'"
 echo "============================================================"
