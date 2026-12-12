@@ -34,6 +34,10 @@
           <button type="button" class="tab active" data-view="all" onclick="switchView('all')">
             <i class="fas fa-th-large"></i> Dashboard
           </button>
+          <button type="button" class="tab" data-view="google-login" onclick="switchView('google-login')" title="Login akun Google & cek status sesi Chrome">
+            <i class="fab fa-google"></i> Login Google
+            <span class="nav-status-pill unknown" id="navGoogleStatus">Cek...</span>
+          </button>
           <button type="button" class="tab" data-view="mapping" onclick="switchView('mapping')">
             <i class="fas fa-sliders"></i> Mapping Field
           </button>
@@ -248,10 +252,39 @@
             </section>
           </div>
 
-          <!-- RIGHT COLUMN: LIVE CHROME, MAPPING, LOG, DATA, PLUS DEDICATED TABS -->
+          <!-- RIGHT COLUMN: LOGIN GOOGLE BANNER, LIVE CHROME, MAPPING, LOG, DATA, PLUS DEDICATED TABS -->
           <div class="col-stack" id="rightCol">
-            <!-- LIVE CHROME CDP INTERACTIVE VIEWER (AUTO-MUNCUL SAAT EKSEKUSI, BISA DIKLIK & DISENTUH) -->
-            <section class="card-glass live-chrome-card is-hidden" id="cardLiveChrome">
+            <!-- TAB KHUSUS: STATUS LOGIN AKUN GOOGLE -->
+            <section class="card-glass hidden-view" id="cardGoogleAuthBanner" data-section="google-login">
+              <div class="google-auth-banner">
+                <div class="google-auth-info">
+                  <div class="google-auth-ico" id="googleAuthIco">
+                    <i class="fab fa-google"></i>
+                  </div>
+                  <div class="google-auth-meta">
+                    <h3>
+                      Status Akun Google
+                      <span class="badge badge-wait" id="googleAuthBadge">Mengecek...</span>
+                    </h3>
+                    <p id="googleAuthDesc">Memeriksa sesi login Google pada Chrome CDP...</p>
+                  </div>
+                </div>
+                <div class="toolbar">
+                  <button type="button" class="btn btn-primary btn-sm" id="btnGoogleLogin" onclick="openRemoteGoogleLogin()">
+                    <i class="fab fa-google"></i> Buka Halaman Login
+                  </button>
+                  <button type="button" class="btn btn-soft btn-sm" id="btnCheckGoogleAuth" onclick="checkGoogleAuthStatus(true, true)">
+                    <i class="fas fa-arrows-rotate"></i> Cek Status
+                  </button>
+                  <button type="button" class="btn btn-green btn-sm" onclick="finishGoogleLoginSession()">
+                    <i class="fas fa-circle-check"></i> Selesai &amp; Simpan
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            <!-- LIVE CHROME CDP INTERACTIVE VIEWER (HANYA DI DASHBOARD & LOGIN GOOGLE) -->
+            <section class="card-glass live-chrome-card is-hidden" id="cardLiveChrome" data-section="all google-login">
               <div class="panel-top" style="margin-bottom:10px;">
                 <div class="panel-title" style="flex-wrap:wrap;">
                   <i class="fab fa-chrome" style="color:var(--primary);font-size:18px;"></i>
@@ -526,16 +559,6 @@
                     <input type="checkbox" class="row-cb" id="setScreenshotErr" checked />
                   </div>
 
-                  <div class="setting-row">
-                    <div class="sr-info">
-                      <h4>Login Akun Google (Layar Live di Dashboard)</h4>
-                      <p>Klik untuk membuka layar login Google langsung di dalam dashboard (berfungsi lewat LAN maupun Cloudflare Tunnel tanpa port tambahan).</p>
-                    </div>
-                    <button type="button" class="btn btn-primary btn-sm" id="btnGoogleLogin" onclick="openRemoteGoogleLogin()">
-                      <i class="fab fa-google"></i> Login Google
-                    </button>
-                  </div>
-
                   <div class="btn-row">
                     <button type="button" class="btn btn-primary btn-sm" id="btnSaveSettings" onclick="saveSettingsUI()">
                       <i class="fas fa-floppy-disk"></i> Simpan Pengaturan
@@ -646,6 +669,9 @@
     let lastStatusByRow = {};
     let selectedRowSet = new Set();
     let currentUserRole = "admin";
+    let currentView = "all";
+    let googleLoggedIn = false;
+    let googleEmail = "";
 
     const THEME_STORAGE_KEY = "otomasi_gform_theme";
 
@@ -666,6 +692,7 @@
 
     const VIEW_TITLES = {
       all: "Dashboard",
+      "google-login": "Login Akun Google",
       mapping: "Mapping Field & Kolom",
       foto: "Galeri Foto Upload",
       data: "Status & Data Baris",
@@ -697,6 +724,7 @@
     }
 
     function switchView(view) {
+      currentView = view;
       document.querySelectorAll(".sidebar .tab").forEach(btn => {
         btn.classList.toggle("active", btn.dataset.view === view);
       });
@@ -709,16 +737,21 @@
       const mappingBox = document.getElementById("mappingBox");
       const logBox = document.getElementById("logBox");
       const tableWrap = document.getElementById("tableWrap");
+      const statsEl = document.querySelector(".stats");
 
       if (view === "all") {
         grid.classList.remove("single-col");
+        grid.classList.remove("google-login-layout");
         leftCol.style.display = "";
+        if (statsEl) statsEl.style.display = "";
         mappingBox.classList.remove("expanded");
         logBox.classList.remove("expanded");
         tableWrap.classList.remove("expanded");
       } else {
         grid.classList.add("single-col");
+        grid.classList.toggle("google-login-layout", view === "google-login");
         leftCol.style.display = "none";
+        if (statsEl) statsEl.style.display = (view === "google-login") ? "none" : "";
         mappingBox.classList.toggle("expanded", view === "mapping");
         logBox.classList.toggle("expanded", view === "logs");
         tableWrap.classList.toggle("expanded", view === "data");
@@ -728,6 +761,29 @@
         const sections = (card.dataset.section || "").split(" ");
         card.classList.toggle("hidden-view", !sections.includes(view));
       });
+
+      const liveCard = document.getElementById("cardLiveChrome");
+      if (view === "google-login") {
+        liveCard.classList.remove("hidden-view");
+        liveCard.classList.remove("is-hidden");
+        checkGoogleAuthStatus(false, false);
+        openLiveChromePanel({
+          url: googleLoggedIn ? "https://myaccount.google.com/" : "https://accounts.google.com/",
+          forceGoto: !googleLoggedIn,
+          scroll: false
+        });
+      } else if (view === "all") {
+        liveCard.classList.remove("hidden-view");
+        liveCard.classList.toggle("is-hidden", !liveChromeOpen);
+        if (liveChromeOpen && !liveChromeMinimized) {
+          scheduleLiveChromePoll(80);
+        }
+      } else {
+        // Menu lain: sembunyikan Live Chrome & hentikan polling frame sementara
+        if (liveChromeFullscreen) toggleLiveFullscreen(false);
+        liveCard.classList.add("hidden-view");
+        if (livePollTimer) clearTimeout(livePollTimer);
+      }
 
       if (view === "foto") loadFotoList();
       if (view === "history") loadHistoryList();
@@ -1615,9 +1671,86 @@
       }
     }
 
+    function applyGoogleAuthUI(loggedIn, email = "") {
+      googleLoggedIn = !!loggedIn;
+      if (email) googleEmail = email;
+      else if (!loggedIn) googleEmail = "";
+
+      const navPill = document.getElementById("navGoogleStatus");
+      if (navPill) {
+        navPill.className = `nav-status-pill ${googleLoggedIn ? "ok" : "no"}`;
+        navPill.textContent = googleLoggedIn ? "Login" : "Belum";
+        navPill.title = googleLoggedIn
+          ? (googleEmail ? `Sudah login: ${googleEmail}` : "Sudah login akun Google")
+          : "Belum login akun Google";
+      }
+
+      const ico = document.getElementById("googleAuthIco");
+      const badge = document.getElementById("googleAuthBadge");
+      const desc = document.getElementById("googleAuthDesc");
+      if (ico) ico.className = `google-auth-ico ${googleLoggedIn ? "ok" : "no"}`;
+      if (badge) {
+        badge.className = `badge ${googleLoggedIn ? "badge-ok" : "badge-err"}`;
+        badge.textContent = googleLoggedIn ? "SUDAH LOGIN" : "BELUM LOGIN";
+      }
+      if (desc) {
+        desc.innerHTML = googleLoggedIn
+          ? (googleEmail
+              ? `Akun Google aktif: <b>${escapeHtml(googleEmail)}</b>. Cookie tersimpan di profil Chrome CDP dan siap menjalankan form yang membutuhkan login.`
+              : `Sesi akun Google sudah aktif di Chrome CDP. Anda siap menjalankan otomatisasi Google Form (termasuk upload file).`)
+          : `Belum ada akun Google yang login di Chrome CDP. Silakan klik/sentuh layar Live Chrome di bawah untuk login akun Google Anda.`;
+      }
+    }
+
+    async function checkGoogleAuthStatus(force = false, notify = false) {
+      const btn = document.getElementById("btnCheckGoogleAuth");
+      if (btn && force) btn.disabled = true;
+      try {
+        const res = await fetch(`/api/google-auth/status${force ? "?force=1" : ""}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.ok) {
+          applyGoogleAuthUI(data.logged_in, data.email || "");
+          if (notify) {
+            showPopup(
+              data.logged_in
+                ? (data.email ? `Sudah login Google (${data.email}).` : "Akun Google sudah login dan siap digunakan.")
+                : "Akun Google belum login. Silakan login di layar Live Chrome.",
+              data.logged_in ? "ok" : "err"
+            );
+          }
+        }
+      } catch (e) {
+      } finally {
+        if (btn && force) btn.disabled = false;
+      }
+    }
+
+    async function finishGoogleLoginSession() {
+      await checkGoogleAuthStatus(true, false);
+      if (!isRunning) {
+        try { await fetch("/api/live-chrome/stop", { method: "POST" }); } catch (e) {}
+      }
+      liveChromeOpen = false;
+      switchView("all");
+      showPopup(
+        googleLoggedIn
+          ? "Sesi login Google tersimpan. Siap menjalankan eksekusi di Dashboard!"
+          : "Kembali ke Dashboard.",
+        "ok"
+      );
+    }
+
     async function openLiveChromePanel(opts = {}) {
       const { url = "", forceGoto = false, autoFromExec = false, fullscreen = false, scroll = true } = opts;
+
+      // Live Chrome hanya tampil di Dashboard ('all') atau menu 'Login Google' ('google-login')
+      if (currentView !== "all" && currentView !== "google-login") {
+        switchView("all");
+      }
+
       const card = document.getElementById("cardLiveChrome");
+      card.classList.remove("hidden-view");
       card.classList.remove("is-hidden");
       card.classList.remove("is-minimized");
       liveChromeOpen = true;
@@ -1632,7 +1765,7 @@
 
       if (!autoFromExec && !isRunning) {
         const fallbackFormUrl = (document.getElementById("formUrl")?.value || "").trim();
-        const targetUrl = url || ( /^https?:\/\//i.test(fallbackFormUrl) ? fallbackFormUrl : "" );
+        const targetUrl = url || (/^https?:\/\//i.test(fallbackFormUrl) ? fallbackFormUrl : "");
         try {
           const res = await fetch("/api/live-chrome/start", {
             method: "POST",
@@ -1656,6 +1789,10 @@
     }
 
     async function openRemoteGoogleLogin() {
+      if (currentView !== "google-login" && !isRunning) {
+        switchView("google-login");
+        return;
+      }
       const btn = document.getElementById("btnGoogleLogin");
       if (btn) {
         btn.disabled = true;
@@ -1669,14 +1806,14 @@
           await openLiveChromePanel({
             url: "https://accounts.google.com/",
             forceGoto: true,
-            scroll: true
+            scroll: false
           });
-          showPopup("Halaman Login Google dibuka di panel Live Chrome.", "ok");
+          showPopup("Halaman Login Google dibuka di layar Live Chrome.", "ok");
         }
       } finally {
         if (btn) {
           btn.disabled = false;
-          btn.innerHTML = `<i class="fab fa-google"></i> Login Google`;
+          btn.innerHTML = `<i class="fab fa-google"></i> Buka Halaman Login`;
         }
       }
     }
@@ -1726,12 +1863,17 @@
           await fetch("/api/live-chrome/stop", { method: "POST" });
         } catch (e) {}
         checkChromeStatus(false);
+        checkGoogleAuthStatus(false, false);
+      }
+      if (currentView === "google-login") {
+        switchView("all");
       }
     }
 
     function scheduleLiveChromePoll(delayMs = 300) {
       if (livePollTimer) clearTimeout(livePollTimer);
       if (!liveChromeOpen || liveChromeMinimized) return;
+      if (currentView !== "all" && currentView !== "google-login") return;
       livePollTimer = setTimeout(pollLiveChromeFrame, delayMs);
     }
 
@@ -2088,8 +2230,10 @@
       checkAuthStatus();
       loadTemplatesFromServer();
       checkChromeStatus(false);
+      checkGoogleAuthStatus(false, false);
       resumeActiveExecutionIfRunning();
       setInterval(() => checkChromeStatus(false), 8000);
+      setInterval(() => checkGoogleAuthStatus(false, false), 5000);
     });
   </script>
 </body>

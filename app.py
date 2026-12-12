@@ -7,6 +7,7 @@ import queue
 import re
 import secrets
 import shutil
+import sqlite3
 import subprocess
 import threading
 import time
@@ -95,6 +96,119 @@ REMOTE_LOGIN_STATE = {
     "height": 720,
     "last_client_poll": 0.0,
 }
+GOOGLE_AUTH_STATE = {
+    "logged_in": False,
+    "checked": False,
+    "email": "",
+    "source": "none",
+    "checked_at": 0.0,
+}
+
+_GOOGLE_AUTH_COOKIE_NAMES = {"SID", "SAPISID", "__Secure-1PSID", "__Secure-3PSID"}
+
+
+def _update_google_auth_from_context(context, page=None) -> dict:
+    """Deteksi status login Google langsung dari cookie browser CDP (thread-safe di thread Playwright)."""
+    now = time.time()
+    logged_in = False
+    email = ""
+    try:
+        cookies = context.cookies([
+            "https://accounts.google.com",
+            "https://docs.google.com",
+            "https://myaccount.google.com",
+        ])
+        valid_names = set()
+        for c in cookies:
+            cname = str(c.get("name") or "")
+            if cname not in _GOOGLE_AUTH_COOKIE_NAMES:
+                continue
+            val = str(c.get("value") or "")
+            exp = float(c.get("expires") or -1)
+            if val and (exp <= 0 or exp > now):
+                valid_names.add(cname)
+        logged_in = ("SAPISID" in valid_names) or ("__Secure-1PSID" in valid_names) or (len(valid_names) >= 2)
+    except Exception:
+        pass
+
+    if logged_in and page is not None:
+        try:
+            cur_u = (page.url or "").lower()
+            if any(h in cur_u for h in ("myaccount.google.com", "docs.google.com", "accounts.google.com")):
+                found = page.evaluate("""() => {
+                    const els = document.querySelectorAll('[aria-label*="@"], [data-email*="@"], a[aria-label*="Google Account"], a[aria-label*="Akun Google"]');
+                    for (const el of els) {
+                        const txt = (el.getAttribute('data-email') || el.getAttribute('aria-label') || el.textContent || '');
+                        const m = txt.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}/);
+                        if (m) return m[0];
+                    }
+                    return '';
+                }""")
+                if found:
+                    email = str(found).strip()
+        except Exception:
+            pass
+
+    with REMOTE_LOGIN_LOCK:
+        GOOGLE_AUTH_STATE["logged_in"] = logged_in
+        GOOGLE_AUTH_STATE["checked"] = True
+        GOOGLE_AUTH_STATE["source"] = "cdp"
+        GOOGLE_AUTH_STATE["checked_at"] = time.time()
+        if logged_in and email:
+            GOOGLE_AUTH_STATE["email"] = email
+        elif not logged_in:
+            GOOGLE_AUTH_STATE["email"] = ""
+        return dict(GOOGLE_AUTH_STATE)
+
+
+def _check_google_auth_from_profile_db() -> dict:
+    """Cek cepat status login Google dari database cookie profil Chrome (read-only, tanpa buka tab)."""
+    candidates = [
+        os.path.join(PROFILE_FOLDER, "Default", "Network", "Cookies"),
+        os.path.join(PROFILE_FOLDER, "Default", "Cookies"),
+    ]
+    cookie_db = next((p for p in candidates if os.path.isfile(p)), "")
+    logged_in = False
+    if cookie_db:
+        conn = None
+        try:
+            uri_path = cookie_db.replace("\\", "/")
+            if not uri_path.startswith("/"):
+                uri_path = "/" + uri_path
+            conn = sqlite3.connect(f"file:{uri_path}?mode=ro&immutable=1", uri=True, timeout=1.5)
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT name, expires_utc FROM cookies "
+                "WHERE host_key LIKE '%google.com' "
+                "AND name IN ('SID','SAPISID','__Secure-1PSID','__Secure-3PSID')"
+            )
+            now_chrome_us = int((time.time() + 11644473600) * 1_000_000)
+            valid_names = set()
+            for name, exp_utc in cur.fetchall():
+                try:
+                    exp_val = int(exp_utc or 0)
+                except Exception:
+                    exp_val = 0
+                if exp_val == 0 or exp_val > now_chrome_us:
+                    valid_names.add(str(name))
+            logged_in = ("SAPISID" in valid_names) or ("__Secure-1PSID" in valid_names) or (len(valid_names) >= 2)
+        except Exception:
+            logged_in = False
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    with REMOTE_LOGIN_LOCK:
+        GOOGLE_AUTH_STATE["logged_in"] = logged_in
+        GOOGLE_AUTH_STATE["checked"] = True
+        GOOGLE_AUTH_STATE["source"] = "profile_db"
+        GOOGLE_AUTH_STATE["checked_at"] = time.time()
+        if not logged_in:
+            GOOGLE_AUTH_STATE["email"] = ""
+        return dict(GOOGLE_AUTH_STATE)
 
 
 def _drain_live_actions(page) -> bool:
@@ -246,6 +360,10 @@ def _sync_live_chrome(page=None, force: bool = False, mode: str = "exec"):
             REMOTE_LOGIN_STATE["height"] = vp_h
             REMOTE_LOGIN_STATE["url"] = cur_url
             REMOTE_LOGIN_STATE["error"] = ""
+            need_auth_check = (time.time() - GOOGLE_AUTH_STATE["checked_at"]) >= 2.5
+
+        if need_auth_check and page.context:
+            _update_google_auth_from_context(page.context, page=page)
     except Exception:
         pass
 
@@ -1986,6 +2104,45 @@ def _remote_login_worker(start_url: str = "", force_goto: bool = False):
                 REMOTE_LOGIN_STATE["mode"] = "idle"
 
 
+@app.route("/api/google-auth/status", methods=["GET"])
+def api_google_auth_status():
+    force = str(request.args.get("force", "")).strip().lower() in ("1", "true", "yes")
+    now = time.time()
+    with REMOTE_LOGIN_LOCK:
+        cached = dict(GOOGLE_AUTH_STATE)
+
+    if not force and cached["checked"] and (now - cached["checked_at"]) < 6.0:
+        return jsonify({"ok": True, "cdp_active": is_cdp_reachable(), **cached})
+
+    # Jika tidak sedang ada worker Playwright aktif & user meminta cek paksa via CDP
+    if force and not RUN_STATE["running"] and not _MANUAL_LIVE_RUNNING.is_set() and is_cdp_reachable():
+        pw_tmp = None
+        try:
+            pw_tmp = sync_playwright().start()
+            br = pw_tmp.chromium.connect_over_cdp(CDP_URL, timeout=4000)
+            if br.contexts:
+                pg = br.contexts[0].pages[-1] if br.contexts[0].pages else None
+                res = _update_google_auth_from_context(br.contexts[0], page=pg)
+                return jsonify({"ok": True, "cdp_active": True, **res})
+        except Exception:
+            pass
+        finally:
+            if pw_tmp is not None:
+                try:
+                    pw_tmp.stop()
+                except Exception:
+                    pass
+
+    # Fallback instan & aman: baca DB cookie profil Chrome (atau pakai hasil live worker terbaru)
+    if RUN_STATE["running"] or _MANUAL_LIVE_RUNNING.is_set():
+        with REMOTE_LOGIN_LOCK:
+            if GOOGLE_AUTH_STATE["checked"]:
+                return jsonify({"ok": True, "cdp_active": is_cdp_reachable(), **GOOGLE_AUTH_STATE})
+
+    res = _check_google_auth_from_profile_db()
+    return jsonify({"ok": True, "cdp_active": is_cdp_reachable(), **res})
+
+
 @app.route("/api/live-chrome/status", methods=["GET"])
 @app.route("/api/google-login/status", methods=["GET"])
 def api_google_login_status():
@@ -2004,6 +2161,8 @@ def api_google_login_status():
             "height": REMOTE_LOGIN_STATE["height"],
             "frame_seq": REMOTE_LOGIN_STATE["frame_seq"],
             "has_frame": bool(REMOTE_LOGIN_STATE["frame_bytes"]),
+            "google_logged_in": bool(GOOGLE_AUTH_STATE["logged_in"]),
+            "google_email": GOOGLE_AUTH_STATE["email"],
         })
 
 

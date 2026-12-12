@@ -374,6 +374,37 @@ textarea:focus-visible,
   opacity: 1;
 }
 
+.nav-status-pill {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2.5px 7px;
+  border-radius: 9999px;
+  letter-spacing: .02em;
+  line-height: 1.25;
+  flex-shrink: 0;
+}
+.nav-status-pill.ok {
+  background: var(--green-l);
+  color: var(--green);
+  border: 1px solid var(--green-b);
+}
+.nav-status-pill.no {
+  background: var(--red-l);
+  color: var(--red);
+  border: 1px solid var(--red-b);
+}
+.nav-status-pill.unknown {
+  background: var(--surface2);
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+.tab.active .nav-status-pill {
+  background: rgba(255, 255, 255, .22);
+  color: #fff;
+  border-color: rgba(255, 255, 255, .32);
+}
+
 /* SIDEBAR FOOTER — CHROME CDP STATUS */
 .sb-foot {
   padding-top: 12px;
@@ -471,9 +502,9 @@ textarea:focus-visible,
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 16px;
+  gap: 14px;
   flex-wrap: wrap;
-  padding: 20px 26px 14px;
+  padding: 14px 22px 12px;
   background: var(--surface-glass);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
@@ -545,7 +576,7 @@ textarea:focus-visible,
 }
 
 .main-content {
-  padding: 16px 26px 30px;
+  padding: 14px 22px 24px;
   width: 100%;
 }
 
@@ -663,15 +694,15 @@ textarea:focus-visible,
 .stats {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-  margin-bottom: 18px;
+  gap: 10px;
+  margin-bottom: 14px;
 }
 
 .stat {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 18px;
-  padding: 14px 14px;
+  border-radius: 16px;
+  padding: 11px 13px;
   box-shadow: var(--shadow-card);
   display: grid;
   grid-template-columns: 38px 1fr;
@@ -756,8 +787,8 @@ textarea:focus-visible,
    ========================================================================== */
 .workspace-grid {
   display: grid;
-  grid-template-columns: 380px minmax(0, 1fr);
-  gap: 16px;
+  grid-template-columns: 355px minmax(0, 1fr);
+  gap: 14px;
   align-items: start;
 }
 
@@ -765,18 +796,30 @@ textarea:focus-visible,
   grid-template-columns: minmax(0, 1fr);
 }
 
+.workspace-grid.google-login-layout {
+  max-width: 980px;
+  margin: 0 auto;
+}
+
+@media (min-width: 1121px) {
+  #leftCol {
+    position: sticky;
+    top: 76px;
+  }
+}
+
 .col-stack {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
   min-width: 0;
 }
 
 .card-glass {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 22px;
-  padding: 18px 20px;
+  border-radius: 19px;
+  padding: 16px 18px;
   box-shadow: var(--shadow-card);
   min-width: 0;
   animation: glassIn .2s ease;
@@ -801,9 +844,9 @@ textarea:focus-visible,
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
-  margin-bottom: 14px;
+  margin-bottom: 11px;
 }
 
 .panel-title {
@@ -843,7 +886,7 @@ textarea:focus-visible,
    FROSTED FORM CONTROLS
    ========================================================================== */
 .fgroup {
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
 
 .fgroup:last-child {
@@ -943,12 +986,12 @@ select.inp option {
    ========================================================================== */
 .mapping-box {
   width: 100%;
-  max-height: 290px;
+  max-height: 245px;
   overflow: auto;
   border: 1px solid var(--border);
   border-radius: 14px;
   background: var(--surface2);
-  padding: 0 12px 12px;
+  padding: 0 12px 10px;
 }
 
 .mapping-box.expanded {
@@ -1019,10 +1062,10 @@ select.inp option {
 }
 
 .empty-state {
-  padding: 28px 16px;
+  padding: 18px 14px;
   text-align: center;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
 .empty-state i {
@@ -1041,12 +1084,12 @@ select.inp option {
   background: var(--log-bg);
   border: 1px solid var(--border);
   border-radius: 14px;
-  padding: 12px 14px;
-  height: 215px;
+  padding: 10px 13px;
+  height: 170px;
   overflow: auto;
   font-family: var(--font-mono);
   font-size: 12px;
-  line-height: 1.55;
+  line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -1069,11 +1112,11 @@ select.inp option {
    ========================================================================== */
 .tbl-wrap {
   overflow: auto;
-  margin: 0 -20px;
+  margin: 0 -18px;
   padding: 0 8px;
   border-top: 1px solid var(--border-subtle);
   border-bottom: 1px solid var(--border-subtle);
-  max-height: 280px;
+  max-height: 235px;
 }
 
 .tbl-wrap.expanded {
@@ -1925,10 +1968,11 @@ input[type="checkbox"].row-cb {
 .live-stage {
   position: relative;
   background: #0a1318;
-  border-radius: 15px;
+  border-radius: 14px;
   border: 1.5px solid var(--border);
   overflow: hidden;
-  min-height: 240px;
+  min-height: 210px;
+  max-height: 390px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1936,6 +1980,9 @@ input[type="checkbox"].row-cb {
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
+}
+.workspace-grid.google-login-layout .live-stage {
+  max-height: 510px;
 }
 .live-stage:focus-visible,
 .live-stage.kb-active {
@@ -1945,12 +1992,69 @@ input[type="checkbox"].row-cb {
 
 .live-screen-img {
   display: none;
-  width: 100%;
+  width: auto;
   height: auto;
+  max-width: 100%;
+  max-height: 386px;
   cursor: pointer;
   user-select: none;
   -webkit-user-drag: none;
   touch-action: none;
+}
+.workspace-grid.google-login-layout .live-screen-img {
+  max-height: 506px;
+}
+
+/* GOOGLE LOGIN STATUS BANNER */
+.google-auth-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.google-auth-info {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+.google-auth-ico {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 19px;
+  flex-shrink: 0;
+  background: var(--primary-l);
+  color: var(--primary);
+}
+.google-auth-ico.ok {
+  background: var(--green-l);
+  color: var(--green);
+}
+.google-auth-ico.no {
+  background: var(--red-l);
+  color: var(--red);
+}
+.google-auth-meta h3 {
+  font-family: var(--font-display);
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.google-auth-meta p {
+  font-size: 12.5px;
+  color: var(--muted);
+  margin-top: 3px;
+  line-height: 1.45;
 }
 
 .live-placeholder {
