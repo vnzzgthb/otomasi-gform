@@ -1,0 +1,54 @@
+services:
+  otomasi-gform:
+    build: .
+    image: otomasi-gform:latest
+    container_name: otomasi-gform
+    restart: unless-stopped
+    ports:
+      - "${PORT:-5000}:5000"
+    environment:
+      - HOST=0.0.0.0
+      - PORT=5000
+      - CDP_PORT=9222
+      - DATA_DIR=/app/data
+      - TZ=${TZ:-Asia/Jakarta}
+    volumes:
+      - ./data:/app/data
+      - ./uploads:/app/uploads
+      - ./foto:/app/foto
+      - ./chrome_real_session:/app/chrome_real_session
+    shm_size: "1gb"
+
+  # Service khusus untuk login akun Google via browser (noVNC) di http://<IP-SERVER>:6080/vnc.html
+  # Cara pakai:
+  #   1. Matikan container utama dulu: docker compose stop otomasi-gform
+  #   2. Jalankan login mode        : docker compose --profile login up
+  #   3. Login Google di browser    : http://<IP-SERVER>:6080/vnc.html
+  #   4. Tekan Ctrl+C, lalu hidupkan lagi: docker compose up -d
+  login:
+    build: .
+    image: otomasi-gform:latest
+    container_name: otomasi-gform-login
+    profiles: ["login"]
+    ports:
+      - "${NOVNC_PORT:-6080}:6080"
+    environment:
+      - LOGIN_MODE=true
+      - TZ=${TZ:-Asia/Jakarta}
+      # - VNC_PASS=GantiPasswordKuat
+    volumes:
+      - ./chrome_real_session:/app/chrome_real_session
+    shm_size: "1gb"
+    restart: "no"
+
+  # Opsional: jalankan bersama Cloudflare Tunnel (Zero Trust) dengan:
+  #   docker compose --profile cloudflare up -d --build
+  # Pastikan CLOUDFLARE_TUNNEL_TOKEN sudah diisi di file .env
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: otomasi-gform-cloudflared
+    profiles: ["cloudflare"]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+    depends_on:
+      - otomasi-gform

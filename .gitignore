@@ -1,0 +1,35 @@
+# Python & Virtual Environment
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Environment & Local Config
+.env
+
+# Private Templates, Customer Data, Photos & Execution Logs (NEVER commit!)
+templates_gform.json
+data/
+uploads/*
+!uploads/.gitkeep
+foto/*
+!foto/.gitkeep
+crash_log.txt
+*.log
+
+# Chrome Session & Profile (CRITICAL: contains Google login cookies!)
+chrome_profile/
+chrome_real_session/
+
+# Local Personal Backup Scripts
+backup_pc.bat
+restore_pc.bat
+README_BACKUP.md
+
+# OS & Editor Files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

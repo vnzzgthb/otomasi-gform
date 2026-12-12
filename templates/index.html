@@ -1,0 +1,877 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Otomasi Google Form</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}" />
+</head>
+<body>
+  <div class="wrap app-shell">
+
+    <!-- MOBILE SIDEBAR BACKDROP -->
+    <div class="sb-backdrop" onclick="document.body.classList.remove('sb-open')"></div>
+
+    <!-- LEFT FROSTED SIDEBAR -->
+    <aside class="sidebar">
+      <div class="sb-brand">
+        <div class="logo">
+          <div class="logo-icon"><i class="fas fa-file-lines"></i></div>
+          <div class="logo-text">
+            <h1>Otomasi GForm</h1>
+            <span class="logo-sub">Form Automation Studio</span>
+          </div>
+        </div>
+      </div>
+
+      <nav class="sb-nav" aria-label="Navigasi utama">
+        <div class="tabs">
+          <div class="nav-group-lbl">Workspace</div>
+          <button type="button" class="tab active" data-view="all" onclick="switchView('all')">
+            <i class="fas fa-grid-2 fas fa-th-large"></i> Dashboard
+          </button>
+          <button type="button" class="tab" data-view="mapping" onclick="switchView('mapping')">
+            <i class="fas fa-sliders"></i> Mapping Field
+          </button>
+
+          <div class="nav-group-lbl">Monitoring</div>
+          <button type="button" class="tab" data-view="data" onclick="switchView('data')">
+            <i class="fas fa-table"></i> Data &amp; Status
+          </button>
+          <button type="button" class="tab" data-view="logs" onclick="switchView('logs')">
+            <i class="fas fa-terminal"></i> Log Eksekusi
+          </button>
+        </div>
+      </nav>
+
+      <div class="sb-foot">
+        <button type="button" class="chrome-dot off" id="chromeDot" onclick="checkChromeStatus(true)" title="Klik untuk cek ulang koneksi Chrome CDP">
+          <i class="fas fa-circle"></i>
+          <span id="chromeDotText">Cek Chrome CDP...</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- RIGHT MAIN WORKSPACE -->
+    <div class="main-area">
+      <!-- TOPBAR -->
+      <header class="hdr">
+        <div class="topbar-left">
+          <button class="sb-toggle" type="button" aria-label="Buka menu" onclick="document.body.classList.toggle('sb-open')">
+            <i class="fas fa-bars"></i>
+          </button>
+          <div class="topbar-crumb">
+            <span>Otomasi GForm</span>
+            <strong id="pageHeading">Dashboard</strong>
+          </div>
+        </div>
+
+        <div class="hdr-actions">
+          <button type="button" class="btn btn-soft btn-sm" onclick="document.getElementById('excelFile').click()">
+            <i class="fas fa-file-excel"></i> <span>Upload Excel</span>
+          </button>
+          <a href="/download-log" class="btn btn-ghost btn-sm" style="text-decoration:none;">
+            <i class="fas fa-download"></i> <span>Unduh Log CSV</span>
+          </a>
+          <button type="button" class="theme-toggle" id="themeToggleBtn" onclick="toggleTheme()" title="Ganti tema gelap/terang" aria-label="Ganti tema">
+            <i class="fas fa-moon" id="themeIcon"></i>
+          </button>
+        </div>
+      </header>
+
+      <main class="main-content">
+        <!-- LUMINOUS ORB KPI CARDS -->
+        <div class="stats">
+          <div class="stat v">
+            <div class="ico"><i class="fas fa-layer-group"></i></div>
+            <div class="lbl">Total Baris</div>
+            <div class="val" id="sumTotal">0</div>
+          </div>
+          <div class="stat g">
+            <div class="ico"><i class="fas fa-circle-check"></i></div>
+            <div class="lbl">Berhasil</div>
+            <div class="val" id="sumOk">0</div>
+          </div>
+          <div class="stat r">
+            <div class="ico"><i class="fas fa-circle-xmark"></i></div>
+            <div class="lbl">Gagal</div>
+            <div class="val" id="sumFail">0</div>
+          </div>
+          <div class="stat a">
+            <div class="ico"><i class="fas fa-forward"></i></div>
+            <div class="lbl">Lewati</div>
+            <div class="val" id="sumSkip">0</div>
+          </div>
+        </div>
+
+        <!-- MAIN WORKSPACE GRID -->
+        <div class="workspace-grid" id="workspaceGrid">
+          <!-- LEFT COLUMN: TEMPLATE & TARGET/EKSEKUSI -->
+          <div class="col-stack" id="leftCol">
+            <!-- CARD 1: TEMPLATE FORM -->
+            <section class="card-glass" id="cardTemplate" data-section="all">
+              <div class="panel-top">
+                <div class="panel-title">
+                  <span class="step-badge">1</span>
+                  Template Form
+                </div>
+              </div>
+
+              <div class="fgroup">
+                <label for="templateSelect">Template Tersimpan</label>
+                <select class="inp" id="templateSelect" onchange="onSelectTemplate()"></select>
+              </div>
+
+              <div class="row-2 fgroup">
+                <div>
+                  <label for="templateName">Nama Template</label>
+                  <input type="text" class="inp" id="templateName" placeholder="Contoh: Form Pendaftaran" />
+                </div>
+                <div>
+                  <label for="maxSlides">Slide Maks</label>
+                  <input type="number" class="inp" id="maxSlides" min="1" max="50" value="5" />
+                </div>
+              </div>
+
+              <div class="btn-row">
+                <button type="button" class="btn btn-primary btn-sm" onclick="saveCurrentTemplate()">
+                  <i class="fas fa-floppy-disk"></i> Simpan
+                </button>
+                <button type="button" class="btn btn-ghost btn-sm" onclick="createNewTemplateDraft()">
+                  <i class="fas fa-plus"></i> Baru
+                </button>
+                <button type="button" class="btn btn-danger btn-sm" onclick="deleteSelectedTemplate()">
+                  <i class="fas fa-trash-can"></i> Hapus
+                </button>
+              </div>
+            </section>
+
+            <!-- CARD 2: TARGET FORM, EXCEL & EKSEKUSI -->
+            <section class="card-glass" id="cardTarget" data-section="all">
+              <div class="panel-top">
+                <div class="panel-title">
+                  <span class="step-badge">2</span>
+                  Target Form, Excel &amp; Eksekusi
+                </div>
+              </div>
+
+              <div class="fgroup">
+                <label for="formUrl">Link Google Form</label>
+                <input type="text" class="inp" id="formUrl" value="{{ default_form_url }}" placeholder="https://docs.google.com/forms/d/e/.../viewform" />
+              </div>
+
+              <div class="fgroup">
+                <label for="excelFile">File Excel (.xlsx / .xls)</label>
+                <input type="file" class="file-drop" id="excelFile" accept=".xlsx,.xls" onchange="handleExcelUpload()" />
+                <div class="hint" id="excelFileHint">Belum ada file Excel yang dimuat.</div>
+              </div>
+
+              <div class="fgroup">
+                <label for="delaySec">Jeda Antar Baris (detik)</label>
+                <input type="number" class="inp" id="delaySec" step="0.1" min="0" max="15" value="1.5" />
+              </div>
+
+              <button type="button" class="btn btn-green btn-run" id="btnRun" onclick="runAllRows()">
+                <i class="fas fa-play"></i> Eksekusi Semua Baris
+              </button>
+            </section>
+          </div>
+
+          <!-- RIGHT COLUMN: MAPPING, LOG, DATA -->
+          <div class="col-stack" id="rightCol">
+            <!-- CARD 3: MAPPING FIELD & KOLOM EXCEL -->
+            <section class="card-glass" id="cardMapping" data-section="all mapping">
+              <div class="panel-top">
+                <div class="panel-title">
+                  <span class="step-badge">3</span>
+                  Mapping Field &amp; Kolom Excel
+                </div>
+                <div class="toolbar">
+                  <button type="button" class="btn btn-amber btn-sm" onclick="addMappingRow()">
+                    <i class="fas fa-plus"></i> Tambah Field
+                  </button>
+                </div>
+              </div>
+
+              <div class="mapping-box" id="mappingBox">
+                <div class="map-grid map-head">
+                  <div>Slide</div>
+                  <div>Entry ID</div>
+                  <div>Tipe Field</div>
+                  <div>Kolom Excel</div>
+                  <div>Aksi</div>
+                </div>
+                <div id="mappingRows"></div>
+                <div id="mappingEmpty" class="empty-state">
+                  <i class="fas fa-diagram-project"></i>
+                  Belum ada field mapping. Klik <b>+ Tambah Field</b> atau pilih template tersimpan.
+                </div>
+              </div>
+            </section>
+
+            <!-- CARD 4: LOG EKSEKUSI -->
+            <section class="card-glass" id="cardLogs" data-section="all logs">
+              <div class="panel-top">
+                <div class="panel-title">
+                  <span class="step-badge">4</span>
+                  Log Eksekusi
+                </div>
+                <div class="toolbar">
+                  <button type="button" class="btn btn-ghost btn-sm" onclick="copyLogs()">
+                    <i class="fas fa-copy"></i> Salin
+                  </button>
+                  <button type="button" class="btn btn-ghost btn-sm" onclick="clearLogs()">
+                    <i class="fas fa-eraser"></i> Bersihkan
+                  </button>
+                  <a href="/download-log" class="btn btn-primary btn-sm" style="text-decoration:none;">
+                    <i class="fas fa-file-csv"></i> Unduh CSV
+                  </a>
+                </div>
+              </div>
+
+              <div id="logBox" class="log-box"></div>
+            </section>
+
+            <!-- CARD 5: STATUS & DATA BARIS -->
+            <section class="card-glass" id="cardData" data-section="all data">
+              <div class="panel-top">
+                <div class="panel-title">
+                  <span class="step-badge">5</span>
+                  Status &amp; Data Baris
+                </div>
+              </div>
+
+              <div class="tbl-wrap" id="tableWrap">
+                <table>
+                  <thead>
+                    <tr id="previewHead">
+                      <th>Baris</th>
+                      <th>Status</th>
+                      <th>Keterangan</th>
+                    </tr>
+                  </thead>
+                  <tbody id="previewBody">
+                    <tr>
+                      <td colspan="3" style="text-align:center;color:var(--muted);padding:28px 12px;">
+                        Unggah file Excel terlebih dahulu untuk melihat pratinjau data.
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- TOAST NOTIFICATION -->
+  <div id="bottomPopup" class="toast" role="status" aria-live="polite">
+    <i id="bottomPopupIcon" class="fas fa-circle-check"></i>
+    <span id="bottomPopupText"></span>
+    <button type="button" class="toast-close" onclick="hideBottomPopup()" aria-label="Tutup">&times;</button>
+  </div>
+
+  <script>
+    let excelColumns = [];
+    let excelRows = [];
+    let templatesCache = [];
+    let activeTemplateId = "";
+    let popupTimer = null;
+    let isRunning = false;
+
+    const THEME_STORAGE_KEY = "otomasi_gform_theme";
+
+    const FIELD_TYPES = [
+      { value: "short_text", label: "Jawaban singkat" },
+      { value: "paragraph", label: "Paragraf" },
+      { value: "radio", label: "Pilihan ganda" },
+      { value: "checkbox", label: "Kotak centang" },
+      { value: "dropdown", label: "Drop-down" },
+      { value: "file", label: "Upload file" },
+      { value: "date", label: "Tanggal" },
+      { value: "time", label: "Waktu" },
+      { value: "linear_scale", label: "Skala linier" },
+      { value: "rating", label: "Peringkat" },
+      { value: "grid_radio", label: "Kisi pilihan ganda" },
+      { value: "grid_checkbox", label: "Petak kotak centang" },
+    ];
+
+    const VIEW_TITLES = {
+      all: "Dashboard",
+      mapping: "Mapping Field & Kolom",
+      data: "Status & Data Baris",
+      logs: "Log Eksekusi",
+    };
+
+    function applyTheme(theme) {
+      const isDark = theme === "dark";
+      document.documentElement.classList.toggle("dark", isDark);
+      localStorage.setItem(THEME_STORAGE_KEY, isDark ? "dark" : "light");
+
+      const iconEl = document.getElementById("themeIcon");
+      if (iconEl) {
+        iconEl.className = isDark ? "fas fa-sun" : "fas fa-moon";
+      }
+    }
+
+    function toggleTheme() {
+      const isDark = document.documentElement.classList.contains("dark");
+      const next = isDark ? "light" : "dark";
+      applyTheme(next);
+      showPopup(next === "dark" ? "Mode gelap aktif." : "Mode terang aktif.", "ok");
+    }
+
+    function switchView(view) {
+      document.querySelectorAll(".sidebar .tab").forEach(btn => {
+        btn.classList.toggle("active", btn.dataset.view === view);
+      });
+
+      const heading = document.getElementById("pageHeading");
+      if (heading) heading.textContent = VIEW_TITLES[view] || "Dashboard";
+
+      const grid = document.getElementById("workspaceGrid");
+      const leftCol = document.getElementById("leftCol");
+      const mappingBox = document.getElementById("mappingBox");
+      const logBox = document.getElementById("logBox");
+      const tableWrap = document.getElementById("tableWrap");
+
+      if (view === "all") {
+        grid.classList.remove("single-col");
+        leftCol.style.display = "";
+        mappingBox.classList.remove("expanded");
+        logBox.classList.remove("expanded");
+        tableWrap.classList.remove("expanded");
+      } else {
+        grid.classList.add("single-col");
+        leftCol.style.display = "none";
+        mappingBox.classList.toggle("expanded", view === "mapping");
+        logBox.classList.toggle("expanded", view === "logs");
+        tableWrap.classList.toggle("expanded", view === "data");
+      }
+
+      document.querySelectorAll(".card-glass[data-section]").forEach(card => {
+        const sections = (card.dataset.section || "").split(" ");
+        card.classList.toggle("hidden-view", !sections.includes(view));
+      });
+
+      document.body.classList.remove("sb-open");
+    }
+
+    async function checkChromeStatus(notify = false) {
+      const dot = document.getElementById("chromeDot");
+      const txt = document.getElementById("chromeDotText");
+      try {
+        const res = await fetch("/api/chrome-status");
+        const data = await res.json();
+        if (data.ok && data.cdp_active) {
+          dot.className = "chrome-dot on";
+          txt.textContent = `Chrome CDP :${data.cdp_port} Aktif`;
+          if (notify) showPopup(`Google Chrome CDP (Port ${data.cdp_port}) terhubung.`, "ok");
+        } else {
+          dot.className = "chrome-dot off";
+          txt.textContent = `Chrome CDP :${data.cdp_port || 9222} Offline`;
+          if (notify) showPopup("Chrome CDP belum aktif. Jalankan run.bat / start.sh terlebih dahulu.", "err");
+        }
+      } catch (e) {
+        dot.className = "chrome-dot off";
+        txt.textContent = "Server Offline";
+      }
+    }
+
+    function showPopup(msg, type = "ok") {
+      const box = document.getElementById("bottomPopup");
+      const txt = document.getElementById("bottomPopupText");
+      const ico = document.getElementById("bottomPopupIcon");
+      txt.textContent = msg;
+      ico.className = type === "err" ? "fas fa-circle-exclamation" : "fas fa-circle-check";
+      box.className = `toast show ${type}`;
+      if (popupTimer) clearTimeout(popupTimer);
+      popupTimer = setTimeout(() => {
+        hideBottomPopup();
+      }, 3400);
+    }
+
+    function hideBottomPopup() {
+      const box = document.getElementById("bottomPopup");
+      box.classList.remove("show");
+    }
+
+    function appendLog(text, cls = "log-info") {
+      const box = document.getElementById("logBox");
+      const line = document.createElement("div");
+      line.className = cls;
+      line.textContent = text;
+      box.appendChild(line);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function clearLogs() {
+      document.getElementById("logBox").innerHTML = "";
+      showPopup("Log layar dibersihkan.", "ok");
+    }
+
+    function copyLogs() {
+      const text = document.getElementById("logBox").innerText;
+      if (!text.trim()) {
+        showPopup("Belum ada log untuk disalin.", "err");
+        return;
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => {
+          showPopup("Log disalin ke clipboard.", "ok");
+        }).catch(() => {
+          showPopup("Gagal menyalin ke clipboard.", "err");
+        });
+      } else {
+        showPopup("Browser tidak mendukung penyalinan otomatis.", "err");
+      }
+    }
+
+    function updateMappingEmptyState() {
+      const count = document.querySelectorAll("#mappingRows .map-item").length;
+      const emptyEl = document.getElementById("mappingEmpty");
+      if (emptyEl) {
+        emptyEl.style.display = count > 0 ? "none" : "block";
+      }
+    }
+
+    function buildFieldTypeSelect(selectedType = "short_text") {
+      const sel = document.createElement("select");
+      sel.className = "inp map-type";
+      FIELD_TYPES.forEach(ft => {
+        const opt = document.createElement("option");
+        opt.value = ft.value;
+        opt.textContent = ft.label;
+        if (ft.value === selectedType) opt.selected = true;
+        sel.appendChild(opt);
+      });
+      return sel;
+    }
+
+    function buildExcelColSelect(selectedCol = "") {
+      const sel = document.createElement("select");
+      sel.className = "inp map-col";
+      const emptyOpt = document.createElement("option");
+      emptyOpt.value = "";
+      emptyOpt.textContent = excelColumns.length ? "-- Pilih Kolom --" : "(Upload Excel)";
+      sel.appendChild(emptyOpt);
+
+      const colSet = new Set(excelColumns);
+      if (selectedCol && !colSet.has(selectedCol)) {
+        const customOpt = document.createElement("option");
+        customOpt.value = selectedCol;
+        customOpt.textContent = `${selectedCol} (belum di Excel)`;
+        customOpt.selected = true;
+        sel.appendChild(customOpt);
+      }
+
+      excelColumns.forEach(c => {
+        const opt = document.createElement("option");
+        opt.value = c;
+        opt.textContent = c;
+        if (c === selectedCol) opt.selected = true;
+        sel.appendChild(opt);
+      });
+      return sel;
+    }
+
+    function addMappingRow(entryId = "", excelCol = "", fieldType = "short_text", slide = 1) {
+      const container = document.getElementById("mappingRows");
+      const row = document.createElement("div");
+      row.className = "map-grid map-item";
+
+      const slideInp = document.createElement("input");
+      slideInp.type = "number";
+      slideInp.className = "inp map-slide";
+      slideInp.min = 1;
+      slideInp.max = 50;
+      slideInp.value = slide || 1;
+
+      const entryInp = document.createElement("input");
+      entryInp.type = "text";
+      entryInp.className = "inp map-entry";
+      entryInp.placeholder = "entry.xxxx";
+      entryInp.value = entryId;
+
+      const typeSel = buildFieldTypeSelect(fieldType);
+      const colSel = buildExcelColSelect(excelCol);
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn btn-danger";
+      delBtn.innerHTML = `<i class="fas fa-trash-can"></i>`;
+      delBtn.title = "Hapus baris mapping";
+      delBtn.onclick = () => {
+        row.remove();
+        updateMappingEmptyState();
+        showPopup("Baris mapping dihapus.", "ok");
+      };
+
+      row.appendChild(slideInp);
+      row.appendChild(entryInp);
+      row.appendChild(typeSel);
+      row.appendChild(colSel);
+      row.appendChild(delBtn);
+      container.appendChild(row);
+      updateMappingEmptyState();
+    }
+
+    function refreshAllExcelColumnDropdowns() {
+      document.querySelectorAll("#mappingRows .map-item").forEach(row => {
+        const oldSel = row.querySelector(".map-col");
+        const currentVal = oldSel ? oldSel.value : "";
+        const newSel = buildExcelColSelect(currentVal);
+        oldSel.replaceWith(newSel);
+      });
+    }
+
+    function collectMappings() {
+      const list = [];
+      document.querySelectorAll("#mappingRows .map-item").forEach(row => {
+        const slide = parseInt(row.querySelector(".map-slide").value || "1", 10) || 1;
+        const entry_id = row.querySelector(".map-entry").value.trim();
+        const field_type = row.querySelector(".map-type").value;
+        const excel_col = row.querySelector(".map-col").value.trim();
+        list.push({ slide, entry_id, field_type, excel_col });
+      });
+      return list;
+    }
+
+    function resetTemplateFieldsToEmpty() {
+      activeTemplateId = "";
+      document.getElementById("templateSelect").value = "";
+      document.getElementById("templateName").value = "";
+      document.getElementById("formUrl").value = "";
+      document.getElementById("maxSlides").value = 5;
+      document.getElementById("mappingRows").innerHTML = "";
+      updateMappingEmptyState();
+    }
+
+    function applyTemplateToUI(tpl) {
+      if (!tpl) {
+        resetTemplateFieldsToEmpty();
+        return;
+      }
+      activeTemplateId = tpl.id || "";
+      document.getElementById("templateSelect").value = activeTemplateId;
+      document.getElementById("templateName").value = tpl.name || "";
+      document.getElementById("formUrl").value = tpl.form_url || "";
+      document.getElementById("maxSlides").value = tpl.max_slides || 5;
+
+      const container = document.getElementById("mappingRows");
+      container.innerHTML = "";
+      (tpl.mappings || []).forEach(m => {
+        addMappingRow(m.entry_id, m.excel_col, m.field_type || "short_text", m.slide || 1);
+      });
+      updateMappingEmptyState();
+    }
+
+    async function loadTemplatesFromServer(selectId = "") {
+      try {
+        const res = await fetch("/api/templates");
+        const data = await res.json();
+        if (!data.ok) return;
+        templatesCache = data.templates || [];
+        const sel = document.getElementById("templateSelect");
+        sel.innerHTML = "";
+
+        const placeholderOpt = document.createElement("option");
+        placeholderOpt.value = "";
+        placeholderOpt.textContent = templatesCache.length
+          ? "-- Pilih Template Tersimpan --"
+          : "-- Belum Ada Template (Buat Baru) --";
+        sel.appendChild(placeholderOpt);
+
+        templatesCache.forEach(t => {
+          const opt = document.createElement("option");
+          opt.value = t.id;
+          const maxS = t.max_slides || Math.max(1, ...(t.mappings || []).map(x => x.slide || 1));
+          opt.textContent = `${t.name} (${maxS} slide)`;
+          sel.appendChild(opt);
+        });
+
+        if (selectId) {
+          const target = templatesCache.find(t => t.id === selectId);
+          if (target) {
+            applyTemplateToUI(target);
+            appendLog(`[TEMPLATE] Memuat template: "${target.name}"`, "log-tpl");
+            return;
+          }
+        }
+
+        resetTemplateFieldsToEmpty();
+        if (templatesCache.length === 0) {
+          appendLog("[TEMPLATE] Belum ada template tersimpan. Klik '+ Baru' untuk membuat template pertama.", "log-tpl");
+        } else {
+          appendLog("[TEMPLATE] Siap. Pilih template tersimpan dari daftar untuk memuat konfigurasi.", "log-tpl");
+        }
+      } catch (err) {
+        appendLog(`[ERROR] Gagal memuat daftar template: ${err}`, "log-err");
+      }
+    }
+
+    function onSelectTemplate() {
+      const chosenId = document.getElementById("templateSelect").value;
+      if (!chosenId) {
+        resetTemplateFieldsToEmpty();
+        showPopup("Template dikosongkan.", "ok");
+        appendLog("[TEMPLATE] Pilihan template dikosongkan.", "log-tpl");
+        return;
+      }
+      const tpl = templatesCache.find(t => t.id === chosenId);
+      if (tpl) {
+        applyTemplateToUI(tpl);
+        showPopup(`Template "${tpl.name}" dimuat.`, "ok");
+        appendLog(`[TEMPLATE] Berpindah ke template: "${tpl.name}"`, "log-tpl");
+      }
+    }
+
+    function createNewTemplateDraft() {
+      resetTemplateFieldsToEmpty();
+      addMappingRow("", "", "short_text", 1);
+      document.getElementById("templateName").focus();
+      showPopup("Draft template baru siap diisi lalu klik Simpan.", "ok");
+    }
+
+    async function saveCurrentTemplate() {
+      const name = document.getElementById("templateName").value.trim();
+      const form_url = document.getElementById("formUrl").value.trim();
+      const max_slides = parseInt(document.getElementById("maxSlides").value || "5", 10) || 5;
+      const mappings = collectMappings();
+
+      if (!name) {
+        showPopup("Nama template wajib diisi sebelum menyimpan.", "err");
+        return;
+      }
+
+      try {
+        const res = await fetch("/api/templates/save", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: activeTemplateId, name, form_url, max_slides, mappings })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          showPopup(data.error || "Gagal menyimpan template.", "err");
+          return;
+        }
+        templatesCache = data.templates || [];
+        await loadTemplatesFromServer(data.template.id);
+        showPopup(`Template "${data.template.name}" berhasil disimpan.`, "ok");
+        appendLog(`[TEMPLATE] Tersimpan: "${data.template.name}"`, "log-tpl");
+      } catch (err) {
+        showPopup("Gagal terhubung ke server saat menyimpan template.", "err");
+      }
+    }
+
+    async function deleteSelectedTemplate() {
+      if (!activeTemplateId) {
+        showPopup("Pilih template tersimpan yang ingin dihapus.", "err");
+        return;
+      }
+      const tpl = templatesCache.find(t => t.id === activeTemplateId);
+      const label = tpl ? tpl.name : activeTemplateId;
+      if (!confirm(`Hapus template "${label}"?`)) return;
+
+      try {
+        const res = await fetch("/api/templates/delete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: activeTemplateId })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          showPopup(data.error || "Gagal menghapus template.", "err");
+          return;
+        }
+        templatesCache = data.templates || [];
+        activeTemplateId = "";
+        await loadTemplatesFromServer("");
+        showPopup(`Template "${label}" berhasil dihapus.`, "ok");
+      } catch (err) {
+        showPopup("Gagal terhubung ke server saat menghapus template.", "err");
+      }
+    }
+
+    async function handleExcelUpload() {
+      const fileInput = document.getElementById("excelFile");
+      if (!fileInput.files.length) return;
+
+      const fileName = fileInput.files[0].name;
+      const fd = new FormData();
+      fd.append("excel_file", fileInput.files[0]);
+
+      try {
+        const res = await fetch("/preview-excel", { method: "POST", body: fd });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          showPopup(data.error || "Gagal membaca Excel.", "err");
+          appendLog(`[ERROR EXCEL] ${data.error || "Gagal membaca Excel."}`, "log-err");
+          return;
+        }
+
+        excelColumns = data.columns || [];
+        excelRows = data.rows || [];
+        refreshAllExcelColumnDropdowns();
+        renderPreviewTable(excelRows, {});
+        updateSummary(excelRows.length, 0, 0, 0);
+        const hintEl = document.getElementById("excelFileHint");
+        if (hintEl) {
+          hintEl.textContent = `Aktif: ${fileName} (${excelRows.length} baris, ${excelColumns.length} kolom)`;
+        }
+        showPopup(`File "${fileName}" dimuat (${excelRows.length} baris).`, "ok");
+        appendLog(`[EXCEL] File "${fileName}" dimuat (${excelRows.length} baris).`, "log-excel");
+      } catch (err) {
+        showPopup("Gagal mengunggah file Excel ke server.", "err");
+        appendLog(`[ERROR EXCEL] ${err}`, "log-err");
+      }
+    }
+
+    function renderPreviewTable(rows, statusByRow) {
+      const head = document.getElementById("previewHead");
+      const body = document.getElementById("previewBody");
+
+      let headHtml = `<th>Baris</th><th>Status</th><th>Keterangan</th>`;
+      excelColumns.forEach(c => { headHtml += `<th>${escapeHtml(c)}</th>`; });
+      head.innerHTML = headHtml;
+
+      body.innerHTML = "";
+      if (!rows.length) {
+        body.innerHTML = `<tr><td colspan="${3 + excelColumns.length}" style="text-align:center;color:var(--muted);padding:24px;">Tidak ada baris data.</td></tr>`;
+        return;
+      }
+
+      rows.forEach((r, idx) => {
+        const rowNum = idx + 1;
+        const st = statusByRow[rowNum];
+        let badge = `<span class="badge badge-wait">MENUNGGU</span>`;
+        let info = "-";
+        if (st) {
+          info = st.detail || "";
+          if (st.status === "BERHASIL") badge = `<span class="badge badge-ok">BERHASIL</span>`;
+          else if (st.status === "LEWATI") badge = `<span class="badge badge-skip">LEWATI</span>`;
+          else badge = `<span class="badge badge-err">${escapeHtml(st.status)}</span>`;
+        }
+
+        let tds = `<td>${rowNum}</td><td>${badge}</td><td>${escapeHtml(info)}</td>`;
+        excelColumns.forEach(c => { tds += `<td>${escapeHtml(r[c] || "")}</td>`; });
+
+        const tr = document.createElement("tr");
+        tr.innerHTML = tds;
+        body.appendChild(tr);
+      });
+    }
+
+    function updateSummary(total, ok, fail, skip) {
+      document.getElementById("sumTotal").textContent = total;
+      document.getElementById("sumOk").textContent = ok;
+      document.getElementById("sumFail").textContent = fail;
+      document.getElementById("sumSkip").textContent = skip;
+    }
+
+    function escapeHtml(str) {
+      return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    async function runAllRows() {
+      if (isRunning) {
+        showPopup("Eksekusi sedang berjalan, tunggu sampai selesai.", "err");
+        return;
+      }
+
+      const form_url = document.getElementById("formUrl").value.trim();
+      const mappings = collectMappings();
+      const delay_sec = parseFloat(document.getElementById("delaySec").value || "1.5");
+      const max_slides = parseInt(document.getElementById("maxSlides").value || "5", 10) || 5;
+
+      if (!form_url || !/^https?:\/\//i.test(form_url)) {
+        showPopup("Link Google Form wajib diisi dengan URL yang valid (https://...).", "err");
+        document.getElementById("formUrl").focus();
+        return;
+      }
+
+      if (!excelRows.length) {
+        showPopup("Upload file Excel terlebih dahulu.", "err");
+        return;
+      }
+
+      const validMappings = mappings.filter(m => m.entry_id && m.excel_col);
+      if (!validMappings.length) {
+        showPopup("Tambahkan minimal 1 mapping (Entry ID & Kolom Excel) terlebih dahulu.", "err");
+        return;
+      }
+
+      isRunning = true;
+      const btn = document.getElementById("btnRun");
+      btn.disabled = true;
+      btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i> Sedang Memproses...`;
+      showPopup(`Menjalankan ${excelRows.length} baris data...`, "ok");
+
+      appendLog(`[RUN] Memulai ${excelRows.length} baris | Slide maks: ${max_slides} | Jeda: ${delay_sec}s`, "log-run");
+
+      try {
+        const res = await fetch("/run-all", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ form_url, mappings, delay_sec, max_slides })
+        });
+        let data = null;
+        try {
+          data = await res.json();
+        } catch (parseErr) {
+          appendLog(`[ERROR] Respons server tidak valid (HTTP ${res.status}). Cek crash_log.txt.`, "log-err");
+          showPopup(`Server error (HTTP ${res.status}). Cek crash_log.txt.`, "err");
+          return;
+        }
+        if (!res.ok || !data.ok) {
+          showPopup(data.error || "Eksekusi gagal.", "err");
+          appendLog(`[ERROR] ${data.error || "Eksekusi gagal."}`, "log-err");
+          return;
+        }
+
+        const statusByRow = {};
+        (data.results || []).forEach(r => {
+          statusByRow[r.baris] = r;
+          const cls = r.status === "BERHASIL" ? "log-ok" : (r.status === "LEWATI" ? "log-skip" : "log-err");
+          appendLog(`[${r.waktu}] Baris ${r.baris} (${r.identitas}) [${r.mode}] -> ${r.status} (${r.http_code}) | ${r.detail}`, cls);
+          (r.field_details || []).forEach(fd => {
+            appendLog(`└─ ${fd}`, "log-sub");
+          });
+        });
+
+        renderPreviewTable(excelRows, statusByRow);
+        updateSummary(data.total, data.sukses, data.gagal, data.lewat);
+        appendLog(`[SELESAI] Total: ${data.total} | Berhasil: ${data.sukses} | Gagal: ${data.gagal} | Lewati: ${data.lewat}`, "log-run");
+        showPopup(`Selesai: ${data.sukses} berhasil, ${data.gagal} gagal dari ${data.total} baris.`, data.gagal ? "err" : "ok");
+      } catch (err) {
+        showPopup("Kesalahan jaringan / server saat menjalankan otomasi.", "err");
+        appendLog(`[ERROR] ${err}`, "log-err");
+      } finally {
+        isRunning = false;
+        btn.disabled = false;
+        btn.innerHTML = `<i class="fas fa-play"></i> Eksekusi Semua Baris`;
+        checkChromeStatus(false);
+      }
+    }
+
+    window.addEventListener("DOMContentLoaded", () => {
+      const savedTheme = localStorage.getItem(THEME_STORAGE_KEY) || "light";
+      applyTheme(savedTheme);
+      appendLog("[INFO] Siap digunakan. Mode browser terhubung ke Google Chrome Desktop (CDP).", "log-info");
+      loadTemplatesFromServer();
+      checkChromeStatus(false);
+      setInterval(() => checkChromeStatus(false), 8000);
+    });
+  </script>
+</body>
+</html>

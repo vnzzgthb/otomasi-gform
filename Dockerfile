@@ -1,0 +1,46 @@
+FROM python:3.12-slim
+
+# System deps: Chromium (mendukung amd64 & arm64), Xvfb, noVNC (untuk login Google)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    chromium \
+    xvfb \
+    fluxbox \
+    x11vnc \
+    novnc \
+    websockify \
+    procps \
+    fonts-liberation \
+    fonts-noto-color-emoji \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# Install Python dependencies + Gunicorn untuk production server
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt gunicorn>=22.0.0
+
+# Salin source aplikasi
+COPY . .
+
+# Normalisasi line-ending LF & siapkan direktori runtime
+RUN sed -i 's/\r$//' /app/docker-entrypoint.sh /app/start.sh /app/install.sh 2>/dev/null || true \
+    && chmod +x /app/docker-entrypoint.sh /app/start.sh /app/install.sh \
+    && mkdir -p /app/data /app/uploads /app/foto /app/chrome_real_session
+
+ENV HOST=0.0.0.0 \
+    PORT=5000 \
+    CDP_PORT=9222 \
+    DATA_DIR=/app/data \
+    CHROME_PATH=/usr/bin/chromium \
+    TZ=Asia/Jakarta \
+    PYTHONUNBUFFERED=1
+
+EXPOSE 5000 6080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:5000/api/health || exit 1
+
+ENTRYPOINT ["/app/docker-entrypoint.sh"]
+CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "1", "--threads", "8", "--timeout", "600", "--chdir", "/app", "app:app"]

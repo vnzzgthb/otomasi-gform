@@ -1,0 +1,29 @@
+# Git & Editor
+.git/
+.gitignore
+.vscode/
+.idea/
+
+# Python cache & local venv
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# Private runtime data & Chrome session (mounted via Docker volumes instead)
+chrome_profile/
+chrome_real_session/
+data/
+uploads/*
+!uploads/.gitkeep
+foto/*
+!foto/.gitkeep
+templates_gform.json
+crash_log.txt
+*.log
+
+# Local backup scripts
+backup_pc.bat
+restore_pc.bat
+README_BACKUP.md
