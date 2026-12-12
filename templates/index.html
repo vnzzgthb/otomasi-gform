@@ -61,7 +61,7 @@
 
       <div class="sb-foot">
         <div class="chrome-foot-row">
-          <button type="button" class="chrome-dot off" id="chromeDot" onclick="checkChromeStatus(true)" title="Klik untuk cek status Chrome CDP">
+          <button type="button" class="chrome-dot off" id="chromeDot" onclick="openLiveChromePanel()" title="Klik untuk membuka layar Live Chrome CDP interaktif">
             <i class="fas fa-circle"></i>
             <span id="chromeDotText">Cek Chrome CDP...</span>
           </button>
@@ -87,6 +87,9 @@
         </div>
 
         <div class="hdr-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="btnTopLiveChrome" onclick="openLiveChromePanel()" title="Buka layar Live Chrome interaktif (bisa diklik & disentuh)">
+            <i class="fab fa-chrome"></i> <span>Live Chrome</span>
+          </button>
           <button type="button" class="btn btn-soft btn-sm" onclick="document.getElementById('excelFile').click()">
             <i class="fas fa-file-excel"></i> <span>Upload Excel</span>
           </button>
@@ -237,13 +240,109 @@
                   <button type="button" class="btn btn-danger btn-sm" id="btnStop" onclick="stopRun()">
                     <i class="fas fa-stop"></i> Berhenti
                   </button>
+                  <button type="button" class="btn btn-soft btn-sm" onclick="openLiveChromePanel({ scroll: true })" title="Tampilkan layar Live Chrome">
+                    <i class="fas fa-tv"></i> Live
+                  </button>
                 </div>
               </div>
             </section>
           </div>
 
-          <!-- RIGHT COLUMN: MAPPING, LOG, DATA, PLUS DEDICATED TABS -->
+          <!-- RIGHT COLUMN: LIVE CHROME, MAPPING, LOG, DATA, PLUS DEDICATED TABS -->
           <div class="col-stack" id="rightCol">
+            <!-- LIVE CHROME CDP INTERACTIVE VIEWER (AUTO-MUNCUL SAAT EKSEKUSI, BISA DIKLIK & DISENTUH) -->
+            <section class="card-glass live-chrome-card is-hidden" id="cardLiveChrome">
+              <div class="panel-top" style="margin-bottom:10px;">
+                <div class="panel-title" style="flex-wrap:wrap;">
+                  <i class="fab fa-chrome" style="color:var(--primary);font-size:18px;"></i>
+                  <span>Live Chrome CDP</span>
+                  <span class="live-badge" id="liveModeBadge">
+                    <span class="pulse-dot"></span>
+                    <span id="liveModeText">INTERAKTIF</span>
+                  </span>
+                </div>
+                <div class="toolbar">
+                  <button type="button" class="btn btn-soft btn-sm" onclick="openRemoteGoogleLogin()" title="Buka halaman Login Akun Google di Live Chrome">
+                    <i class="fab fa-google"></i> Login Google
+                  </button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btnLiveFullscreen" onclick="toggleLiveFullscreen()" title="Perbesar / Layar Penuh">
+                    <i class="fas fa-expand" id="icoLiveFullscreen"></i>
+                  </button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btnLiveMin" onclick="toggleLiveMinimize()" title="Ciutkan / Tampilkan layar">
+                    <i class="fas fa-chevron-up" id="icoLiveMin"></i>
+                  </button>
+                  <button type="button" class="btn btn-ghost btn-sm" onclick="closeLiveChromePanel()" title="Sembunyikan panel Live Chrome">
+                    <i class="fas fa-xmark"></i>
+                  </button>
+                </div>
+              </div>
+
+              <div class="live-chrome-body" id="liveChromeBody">
+                <div class="live-nav-bar">
+                  <button type="button" class="btn btn-ghost btn-sm" style="padding:5px 9px;" onclick="sendLiveAction({type:'back'})" title="Kembali">
+                    <i class="fas fa-arrow-left"></i>
+                  </button>
+                  <button type="button" class="btn btn-ghost btn-sm" style="padding:5px 9px;" onclick="sendLiveAction({type:'reload'})" title="Muat ulang halaman">
+                    <i class="fas fa-rotate-right"></i>
+                  </button>
+                  <div class="live-url-pill" id="liveChromeUrl" title="URL aktif di Chrome CDP">Menghubungkan ke Chrome CDP...</div>
+                  <button type="button" class="btn btn-soft btn-sm" style="padding:5px 10px;" onclick="openFormUrlInLiveChrome()" title="Buka link Google Form di Live Chrome">
+                    <i class="fas fa-arrow-up-right-from-square"></i> Buka Form
+                  </button>
+                </div>
+
+                <div class="live-stage" id="liveChromeStage" tabindex="0" aria-label="Layar Live Chrome Interaktif">
+                  <img id="liveChromeImg" class="live-screen-img" src="" alt="Layar Live Chrome CDP" draggable="false" />
+                  <div id="liveChromeLoading" class="live-placeholder">
+                    <i class="fas fa-spinner fa-spin"></i>
+                    Menyiapkan tampilan Live Chrome CDP...
+                  </div>
+                </div>
+
+                <div class="live-input-bar">
+                  <input
+                    type="text"
+                    class="inp"
+                    id="liveTextInput"
+                    placeholder="Ketik teks / email / password di sini lalu tekan Kirim..."
+                    enterkeyhint="send"
+                    autocomplete="off"
+                    autocapitalize="none"
+                    spellcheck="false"
+                    onkeydown="if(event.key==='Enter'){event.preventDefault();sendLiveText(true);}"
+                  />
+                  <div class="live-key-group">
+                    <button type="button" class="btn btn-primary btn-sm" onclick="sendLiveText(true)" title="Ketik teks & tekan Enter">
+                      <i class="fas fa-paper-plane"></i> Kirim + Enter
+                    </button>
+                    <button type="button" class="btn btn-soft btn-sm" onclick="sendLiveText(false)" title="Ketik teks tanpa Enter">
+                      Ketik
+                    </button>
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="sendLiveKey('Backspace')" title="Hapus (Backspace)">
+                      <i class="fas fa-delete-left"></i>
+                    </button>
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="sendLiveKey('Tab')" title="Pindah kolom (Tab)">
+                      Tab
+                    </button>
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="sendLiveKey('Enter')" title="Tekan Enter">
+                      Enter
+                    </button>
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="sendLiveScroll(-280)" title="Scroll ke atas">
+                      <i class="fas fa-arrow-up"></i>
+                    </button>
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="sendLiveScroll(280)" title="Scroll ke bawah">
+                      <i class="fas fa-arrow-down"></i>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="live-hint-row">
+                  <span><i class="fas fa-hand-pointer" style="color:var(--primary)"></i> Klik / sentuh langsung pada layar untuk memilih tombol atau kolom, dan geser (swipe) untuk scroll.</span>
+                  <span id="liveResInfo" style="font-family:var(--font-mono);">CDP :9222</span>
+                </div>
+              </div>
+            </section>
+
             <!-- CARD 3: MAPPING FIELD & KOLOM EXCEL -->
             <section class="card-glass" id="cardMapping" data-section="all mapping">
               <div class="panel-top">
@@ -509,41 +608,6 @@
     </div>
   </div>
 
-  <!-- MODAL: LIVE REMOTE GOOGLE LOGIN (VIA CDP, NO PORT 6080 NEEDED) -->
-  <div class="modal" id="modalRemoteLogin">
-    <div class="modal-card wide">
-      <div class="modal-h">
-        <h3><i class="fab fa-google" style="color:var(--primary)"></i> Login Akun Google (Live Chrome CDP)</h3>
-        <button type="button" class="modal-x" onclick="closeRemoteGoogleLogin()">&times;</button>
-      </div>
-      <div class="modal-b">
-        <div style="font-size:12px;color:var(--muted);margin-bottom:8px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-          <span>Klik langsung pada kolom di gambar, lalu ketik email/password di kotak bawah &amp; tekan Enter.</span>
-          <span id="remoteLoginUrl" style="font-family:var(--font-mono);color:var(--primary);max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Memuat...</span>
-        </div>
-        <div style="position:relative;background:#0b141a;border-radius:14px;overflow:hidden;border:1px solid var(--border);min-height:280px;display:flex;align-items:center;justify-content:center;">
-          <img id="remoteLoginScreen" src="" alt="Layar Live Login Google" onclick="onRemoteScreenClick(event)" style="width:100%;height:auto;display:none;cursor:pointer;user-select:none;" />
-          <div id="remoteLoginLoading" style="color:#94a3b8;font-size:13px;padding:40px 16px;text-align:center;">
-            <i class="fas fa-spinner fa-spin" style="font-size:20px;margin-bottom:8px;display:block;color:var(--primary)"></i>
-            Menghubungkan ke Chrome CDP...
-          </div>
-        </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;align-items:center;">
-          <input type="text" class="inp" id="remoteTextInput" placeholder="Ketik email atau password lalu tekan Enter..." style="flex:1;min-width:200px;" onkeydown="if(event.key==='Enter'){event.preventDefault();sendRemoteText(true);}" />
-          <button type="button" class="btn btn-primary btn-sm" onclick="sendRemoteText(true)"><i class="fas fa-paper-plane"></i> Kirim + Enter</button>
-          <button type="button" class="btn btn-ghost btn-sm" onclick="sendRemoteKey('Backspace')" title="Hapus 1 karakter"><i class="fas fa-delete-left"></i></button>
-          <button type="button" class="btn btn-ghost btn-sm" onclick="sendRemoteKey('Enter')" title="Tekan Enter">Enter</button>
-          <button type="button" class="btn btn-ghost btn-sm" onclick="sendRemoteScroll(300)" title="Scroll ke bawah"><i class="fas fa-arrow-down"></i></button>
-        </div>
-      </div>
-      <div class="modal-f">
-        <button type="button" class="btn btn-green btn-sm" onclick="closeRemoteGoogleLogin()">
-          <i class="fas fa-circle-check"></i> Selesai Login &amp; Tutup
-        </button>
-      </div>
-    </div>
-  </div>
-
   <!-- MODAL: SCREENSHOT ERROR VIEWER -->
   <div class="modal" id="modalScreenshot">
     <div class="modal-card wide">
@@ -679,14 +743,13 @@
         const res = await fetch("/api/chrome-status");
         if (res.status === 401) { window.location.replace("/login"); return; }
         const data = await res.json();
+        dot.className = data.ok && data.cdp_active ? "chrome-dot on" : "chrome-dot off";
         if (data.ok && data.cdp_active) {
-          dot.className = "chrome-dot on";
-          txt.textContent = `Chrome CDP :${data.cdp_port} Aktif`;
+          txt.textContent = `Live Chrome :${data.cdp_port} Aktif`;
           if (notify) showPopup(`Google Chrome CDP (Port ${data.cdp_port}) terhubung.`, "ok");
         } else {
-          dot.className = "chrome-dot off";
           txt.textContent = `Chrome CDP :${data.cdp_port || 9222} Offline`;
-          if (notify) showPopup("Chrome CDP belum aktif. Jalankan run.bat / start.sh / Docker terlebih dahulu.", "err");
+          if (notify) showPopup("Chrome CDP belum aktif. Klik ikon refresh di sebelahnya untuk menghidupkan.", "err");
         }
       } catch (e) {
         dot.className = "chrome-dot off";
@@ -1301,7 +1364,10 @@
         document.getElementById("progPct").textContent = "0%";
         document.getElementById("progLabel").textContent = "Memulai eksekusi...";
 
-        showPopup("Eksekusi dimulai di background...", "ok");
+        // Otomatis tampilkan & jalankan stream Live Chrome setiap kali eksekusi dimulai!
+        openLiveChromePanel({ autoFromExec: true, scroll: window.innerWidth <= 1024 });
+
+        showPopup("Eksekusi dimulai — layar Live Chrome aktif!", "ok");
         pollRunProgress();
       } catch (e) {
         showPopup("Gagal menghubungi server untuk memulai eksekusi.", "err");
@@ -1337,6 +1403,7 @@
         btnPause.innerHTML = data.paused
           ? `<i class="fas fa-play"></i> Lanjutkan`
           : `<i class="fas fa-pause"></i> Jeda`;
+        updateLiveModeBadge(data.running, data.paused);
 
         const allVals = Object.values(lastStatusByRow);
         const totOk = allVals.filter(x => x.status === "BERHASIL").length;
@@ -1348,6 +1415,7 @@
           pollTimer = setTimeout(pollRunProgress, 900);
         } else {
           isRunning = false;
+          updateLiveModeBadge(false, false);
           document.getElementById("btnRun").disabled = false;
           document.getElementById("btnRun").innerHTML = `<i class="fas fa-play"></i> Eksekusi Semua Baris`;
           updateSummary(excelRows.length || data.total, totOk, totFail, totSkip);
@@ -1517,126 +1585,404 @@
 
         const isAdmin = !!data.is_admin;
         document.getElementById("btnSaveSettings").disabled = !isAdmin;
-        document.getElementById("btnGoogleLogin").disabled = !isAdmin;
         document.getElementById("userMgmtSection").style.display = isAdmin ? "block" : "none";
       } catch (e) {}
     }
 
-    let remoteLoginTimer = null;
-    let remoteLoginWidth = 1024;
-    let remoteLoginHeight = 680;
-    let remoteLoginOpen = false;
+    // ===== UNIFIED INTERACTIVE LIVE CHROME CDP (CLICK, TOUCH, SWIPE, KEYBOARD) =====
+    let liveChromeOpen = false;
+    let liveChromeMinimized = false;
+    let liveChromeFullscreen = false;
+    let livePollTimer = null;
+    let liveFrameInFlight = false;
+    let liveFrameSeq = 0;
+    let liveVpWidth = 1280;
+    let liveVpHeight = 720;
+
+    function updateLiveModeBadge(running, paused) {
+      const badge = document.getElementById("liveModeBadge");
+      const txt = document.getElementById("liveModeText");
+      if (!badge || !txt) return;
+      if (running && paused) {
+        badge.className = "live-badge paused";
+        txt.textContent = "DIJEDA · BISA DIKLIK";
+      } else if (running) {
+        badge.className = "live-badge exec";
+        txt.textContent = "LIVE EKSEKUSI";
+      } else {
+        badge.className = "live-badge";
+        txt.textContent = "INTERAKTIF";
+      }
+    }
+
+    async function openLiveChromePanel(opts = {}) {
+      const { url = "", forceGoto = false, autoFromExec = false, fullscreen = false, scroll = true } = opts;
+      const card = document.getElementById("cardLiveChrome");
+      card.classList.remove("is-hidden");
+      card.classList.remove("is-minimized");
+      liveChromeOpen = true;
+      liveChromeMinimized = false;
+      document.getElementById("icoLiveMin").className = "fas fa-chevron-up";
+
+      if (fullscreen && !liveChromeFullscreen) {
+        toggleLiveFullscreen(true);
+      }
+
+      document.body.classList.remove("sb-open");
+
+      if (!autoFromExec && !isRunning) {
+        const fallbackFormUrl = (document.getElementById("formUrl")?.value || "").trim();
+        const targetUrl = url || ( /^https?:\/\//i.test(fallbackFormUrl) ? fallbackFormUrl : "" );
+        try {
+          const res = await fetch("/api/live-chrome/start", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ url: targetUrl, force_goto: !!forceGoto })
+          });
+          const data = await res.json();
+          if (!res.ok || !data.ok) {
+            showPopup(data.error || "Gagal membuka Live Chrome.", "err");
+          }
+        } catch (e) {}
+      }
+
+      updateLiveModeBadge(isRunning, false);
+      if (scroll && !liveChromeFullscreen) {
+        setTimeout(() => {
+          card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }, 80);
+      }
+      scheduleLiveChromePoll(40);
+    }
 
     async function openRemoteGoogleLogin() {
       const btn = document.getElementById("btnGoogleLogin");
-      btn.disabled = true;
-      btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i> Membuka...`;
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i> Membuka...`;
+      }
       try {
-        const res = await fetch("/api/google-login/start", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ url: "https://accounts.google.com/" })
-        });
-        const data = await res.json();
-        if (!res.ok || !data.ok) {
-          showPopup(data.error || "Gagal membuka layar Login Google.", "err");
-          return;
+        if (isRunning) {
+          await openLiveChromePanel({ autoFromExec: true, scroll: true });
+          showPopup("Eksekusi sedang berjalan — klik Jeda jika ingin login/klik manual pada form.", "ok");
+        } else {
+          await openLiveChromePanel({
+            url: "https://accounts.google.com/",
+            forceGoto: true,
+            scroll: true
+          });
+          showPopup("Halaman Login Google dibuka di panel Live Chrome.", "ok");
         }
-        remoteLoginOpen = true;
-        document.getElementById("remoteLoginScreen").style.display = "none";
-        document.getElementById("remoteLoginLoading").style.display = "block";
-        document.getElementById("remoteLoginUrl").textContent = "accounts.google.com";
-        openModal("modalRemoteLogin");
-        pollRemoteLoginFrame();
-      } catch (e) {
-        showPopup("Gagal menghubungi server.", "err");
       } finally {
-        btn.disabled = false;
-        btn.innerHTML = `<i class="fab fa-google"></i> Login Google`;
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = `<i class="fab fa-google"></i> Login Google`;
+        }
       }
     }
 
-    async function pollRemoteLoginFrame() {
-      if (!remoteLoginOpen) return;
-      if (remoteLoginTimer) clearTimeout(remoteLoginTimer);
+    async function openFormUrlInLiveChrome() {
+      const u = (document.getElementById("formUrl")?.value || "").trim();
+      if (!u || !/^https?:\/\//i.test(u)) {
+        showPopup("Isi Link Google Form terlebih dahulu di kolom Target Form.", "err");
+        return;
+      }
+      if (isRunning) {
+        showPopup("Form sedang dibuka otomatis oleh proses eksekusi.", "ok");
+        return;
+      }
+      await openLiveChromePanel({ url: u, forceGoto: true, scroll: false });
+      showPopup("Membuka Google Form di Live Chrome...", "ok");
+    }
+
+    function toggleLiveMinimize() {
+      const card = document.getElementById("cardLiveChrome");
+      if (liveChromeFullscreen) toggleLiveFullscreen(false);
+      liveChromeMinimized = !liveChromeMinimized;
+      card.classList.toggle("is-minimized", liveChromeMinimized);
+      document.getElementById("icoLiveMin").className = liveChromeMinimized ? "fas fa-chevron-down" : "fas fa-chevron-up";
+      if (!liveChromeMinimized) scheduleLiveChromePoll(30);
+    }
+
+    function toggleLiveFullscreen(forceState) {
+      const card = document.getElementById("cardLiveChrome");
+      liveChromeFullscreen = typeof forceState === "boolean" ? forceState : !liveChromeFullscreen;
+      if (liveChromeFullscreen) {
+        liveChromeMinimized = false;
+        card.classList.remove("is-minimized");
+        document.getElementById("icoLiveMin").className = "fas fa-chevron-up";
+      }
+      card.classList.toggle("is-fullscreen", liveChromeFullscreen);
+      document.getElementById("icoLiveFullscreen").className = liveChromeFullscreen ? "fas fa-compress" : "fas fa-expand";
+    }
+
+    async function closeLiveChromePanel() {
+      if (liveChromeFullscreen) toggleLiveFullscreen(false);
+      liveChromeOpen = false;
+      if (livePollTimer) clearTimeout(livePollTimer);
+      document.getElementById("cardLiveChrome").classList.add("is-hidden");
+      if (!isRunning) {
+        try {
+          await fetch("/api/live-chrome/stop", { method: "POST" });
+        } catch (e) {}
+        checkChromeStatus(false);
+      }
+    }
+
+    function scheduleLiveChromePoll(delayMs = 300) {
+      if (livePollTimer) clearTimeout(livePollTimer);
+      if (!liveChromeOpen || liveChromeMinimized) return;
+      livePollTimer = setTimeout(pollLiveChromeFrame, delayMs);
+    }
+
+    async function pollLiveChromeFrame() {
+      if (!liveChromeOpen || liveChromeMinimized) return;
+      if (liveFrameInFlight) {
+        scheduleLiveChromePoll(200);
+        return;
+      }
+      liveFrameInFlight = true;
       try {
-        const stRes = await fetch("/api/google-login/status");
-        const st = await stRes.json();
-        if (st.width) remoteLoginWidth = st.width;
-        if (st.height) remoteLoginHeight = st.height;
-        if (st.url) document.getElementById("remoteLoginUrl").textContent = st.url;
-        if (st.error) {
-          document.getElementById("remoteLoginLoading").innerHTML = `<span style="color:var(--red)">${escapeHtml(st.error)}</span>`;
+        const fRes = await fetch(`/api/live-chrome/frame?since_seq=${liveFrameSeq}&t=${Date.now()}`);
+        const hdrUrl = fRes.headers.get("X-Page-Url");
+        const hdrSeq = parseInt(fRes.headers.get("X-Frame-Seq") || "0", 10);
+        const hdrW = parseInt(fRes.headers.get("X-Viewport-Width") || "0", 10);
+        const hdrH = parseInt(fRes.headers.get("X-Viewport-Height") || "0", 10);
+
+        if (hdrW > 0) liveVpWidth = hdrW;
+        if (hdrH > 0) liveVpHeight = hdrH;
+        if (hdrW > 0 && hdrH > 0) {
+          document.getElementById("liveResInfo").textContent = `${hdrW}×${hdrH} · CDP`;
         }
-        if (st.active) {
-          const fRes = await fetch(`/api/google-login/frame?t=${Date.now()}`);
-          if (fRes.status === 200) {
-            const blob = await fRes.blob();
-            const img = document.getElementById("remoteLoginScreen");
-            if (img._blobUrl) URL.revokeObjectURL(img._blobUrl);
-            img._blobUrl = URL.createObjectURL(blob);
-            img.src = img._blobUrl;
-            img.style.display = "block";
-            document.getElementById("remoteLoginLoading").style.display = "none";
+        if (hdrUrl) {
+          document.getElementById("liveChromeUrl").textContent = hdrUrl;
+        }
+
+        if (fRes.status === 200) {
+          if (hdrSeq > 0) liveFrameSeq = hdrSeq;
+          const blob = await fRes.blob();
+          const img = document.getElementById("liveChromeImg");
+          const prevBlobUrl = img._blobUrl;
+          const nextBlobUrl = URL.createObjectURL(blob);
+          img._blobUrl = nextBlobUrl;
+          img.onload = () => {
+            if (prevBlobUrl) URL.revokeObjectURL(prevBlobUrl);
+          };
+          img.src = nextBlobUrl;
+          img.style.display = "block";
+          document.getElementById("liveChromeLoading").style.display = "none";
+        } else if (fRes.status === 204 && liveFrameSeq === 0) {
+          // Belum ada frame pertama -> cek status error atau bangunkan worker
+          const stRes = await fetch("/api/live-chrome/status");
+          const st = await stRes.json();
+          if (st.url) document.getElementById("liveChromeUrl").textContent = st.url;
+          if (st.error) {
+            document.getElementById("liveChromeLoading").innerHTML =
+              `<i class="fas fa-triangle-exclamation" style="color:var(--red)"></i><span style="color:var(--red)">${escapeHtml(st.error)}</span>`;
+          } else if (!st.active && !isRunning) {
+            await fetch("/api/live-chrome/start", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ url: "", force_goto: false })
+            });
           }
         }
-      } catch (e) {}
-      if (remoteLoginOpen) {
-        remoteLoginTimer = setTimeout(pollRemoteLoginFrame, 450);
+      } catch (e) {
+      } finally {
+        liveFrameInFlight = false;
+        if (liveChromeOpen && !liveChromeMinimized) {
+          scheduleLiveChromePoll(isRunning ? 280 : 340);
+        }
       }
     }
 
-    async function onRemoteScreenClick(ev) {
-      const img = document.getElementById("remoteLoginScreen");
-      const rect = img.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
-      const x = Math.round(((ev.clientX - rect.left) / rect.width) * remoteLoginWidth);
-      const y = Math.round(((ev.clientY - rect.top) / rect.height) * remoteLoginHeight);
-      await fetch("/api/google-login/action", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type: "click", x, y })
-      });
-      document.getElementById("remoteTextInput").focus();
-    }
-
-    async function sendRemoteText(pressEnter) {
-      const inp = document.getElementById("remoteTextInput");
-      const val = inp.value;
-      inp.value = "";
-      await fetch("/api/google-login/action", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type: "text", value: val, enter: !!pressEnter })
-      });
-    }
-
-    async function sendRemoteKey(key) {
-      await fetch("/api/google-login/action", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type: "key", key })
-      });
-    }
-
-    async function sendRemoteScroll(dy) {
-      await fetch("/api/google-login/action", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type: "scroll", dy })
-      });
-    }
-
-    async function closeRemoteGoogleLogin() {
-      remoteLoginOpen = false;
-      if (remoteLoginTimer) clearTimeout(remoteLoginTimer);
-      closeModal("modalRemoteLogin");
+    async function sendLiveAction(payload) {
       try {
-        const res = await fetch("/api/google-login/stop", { method: "POST" });
-        const data = await res.json();
-        showPopup(data.message || "Sesi login Google tersimpan.", "ok");
+        await fetch("/api/live-chrome/action", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        scheduleLiveChromePoll(90);
       } catch (e) {}
-      checkChromeStatus(false);
+    }
+
+    async function sendLiveText(pressEnter) {
+      const inp = document.getElementById("liveTextInput");
+      const val = inp.value;
+      if (!val && !pressEnter) {
+        inp.focus();
+        return;
+      }
+      inp.value = "";
+      await sendLiveAction({ type: "text", value: val, enter: !!pressEnter });
+    }
+
+    async function sendLiveKey(key) {
+      await sendLiveAction({ type: "key", key });
+    }
+
+    async function sendLiveScroll(dy) {
+      await sendLiveAction({ type: "scroll", nx: 0.5, ny: 0.5, dx: 0, dy });
+    }
+
+    function initLiveChromeInteractions() {
+      const stage = document.getElementById("liveChromeStage");
+      const img = document.getElementById("liveChromeImg");
+      if (!stage || !img) return;
+
+      let ptrState = null;
+      let lastTapTime = 0;
+      let lastTapX = 0;
+      let lastTapY = 0;
+      let wheelAccX = 0;
+      let wheelAccY = 0;
+      let wheelTimer = null;
+
+      function getNormCoords(clientX, clientY) {
+        const rect = img.getBoundingClientRect();
+        if (!rect.width || !rect.height) return null;
+        const nx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+        const ny = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+        return { nx, ny };
+      }
+
+      function showTapRipple(clientX, clientY) {
+        const sRect = stage.getBoundingClientRect();
+        const dot = document.createElement("span");
+        dot.className = "live-tap-ripple";
+        dot.style.left = `${clientX - sRect.left}px`;
+        dot.style.top = `${clientY - sRect.top}px`;
+        stage.appendChild(dot);
+        setTimeout(() => dot.remove(), 500);
+      }
+
+      stage.addEventListener("pointerdown", (ev) => {
+        if (img.style.display === "none") return;
+        if (ev.pointerType === "mouse" && ev.button !== 0) return;
+        const c = getNormCoords(ev.clientX, ev.clientY);
+        if (!c) return;
+        ptrState = {
+          id: ev.pointerId,
+          pointerType: ev.pointerType,
+          startX: ev.clientX,
+          startY: ev.clientY,
+          lastX: ev.clientX,
+          lastY: ev.clientY,
+          nx: c.nx,
+          ny: c.ny,
+          moved: false,
+          accX: 0,
+          accY: 0,
+          lastSent: 0
+        };
+        try { stage.setPointerCapture(ev.pointerId); } catch (_) {}
+      });
+
+      stage.addEventListener("pointermove", (ev) => {
+        if (!ptrState || ev.pointerId !== ptrState.id) return;
+        const dist = Math.hypot(ev.clientX - ptrState.startX, ev.clientY - ptrState.startY);
+        if (dist > 9) ptrState.moved = true;
+        if (!ptrState.moved) return;
+
+        ptrState.accX += (ptrState.lastX - ev.clientX) * 1.35;
+        ptrState.accY += (ptrState.lastY - ev.clientY) * 1.35;
+        ptrState.lastX = ev.clientX;
+        ptrState.lastY = ev.clientY;
+
+        const now = Date.now();
+        if (now - ptrState.lastSent >= 85 && (Math.abs(ptrState.accY) > 10 || Math.abs(ptrState.accX) > 10)) {
+          sendLiveAction({
+            type: "scroll",
+            nx: ptrState.nx,
+            ny: ptrState.ny,
+            dx: Math.round(ptrState.accX),
+            dy: Math.round(ptrState.accY)
+          });
+          ptrState.accX = 0;
+          ptrState.accY = 0;
+          ptrState.lastSent = now;
+        }
+      });
+
+      function finishPointer(ev, cancelled) {
+        if (!ptrState || ev.pointerId !== ptrState.id) return;
+        try { stage.releasePointerCapture(ev.pointerId); } catch (_) {}
+        const st = ptrState;
+        ptrState = null;
+        if (cancelled) return;
+
+        if (!st.moved) {
+          const c = getNormCoords(ev.clientX, ev.clientY);
+          if (!c) return;
+          showTapRipple(ev.clientX, ev.clientY);
+          const now = Date.now();
+          const isDbl = (now - lastTapTime < 300) && (Math.hypot(ev.clientX - lastTapX, ev.clientY - lastTapY) < 18);
+          lastTapTime = isDbl ? 0 : now;
+          lastTapX = ev.clientX;
+          lastTapY = ev.clientY;
+
+          sendLiveAction({
+            type: isDbl ? "dblclick" : "click",
+            nx: c.nx,
+            ny: c.ny,
+            x: Math.round(c.nx * liveVpWidth),
+            y: Math.round(c.ny * liveVpHeight)
+          });
+
+          if (st.pointerType !== "touch") {
+            try { stage.focus({ preventScroll: true }); } catch (_) {}
+          }
+        } else if (Math.abs(st.accY) > 4 || Math.abs(st.accX) > 4) {
+          sendLiveAction({
+            type: "scroll",
+            nx: st.nx,
+            ny: st.ny,
+            dx: Math.round(st.accX),
+            dy: Math.round(st.accY)
+          });
+        }
+      }
+
+      stage.addEventListener("pointerup", (ev) => finishPointer(ev, false));
+      stage.addEventListener("pointercancel", (ev) => finishPointer(ev, true));
+
+      stage.addEventListener("wheel", (ev) => {
+        if (img.style.display === "none") return;
+        ev.preventDefault();
+        const c = getNormCoords(ev.clientX, ev.clientY) || { nx: 0.5, ny: 0.5 };
+        wheelAccX += ev.deltaX;
+        wheelAccY += ev.deltaY;
+        if (!wheelTimer) {
+          wheelTimer = setTimeout(() => {
+            const dx = Math.round(wheelAccX);
+            const dy = Math.round(wheelAccY);
+            wheelAccX = 0;
+            wheelAccY = 0;
+            wheelTimer = null;
+            if (dx !== 0 || dy !== 0) {
+              sendLiveAction({ type: "scroll", nx: c.nx, ny: c.ny, dx, dy });
+            }
+          }, 70);
+        }
+      }, { passive: false });
+
+      stage.addEventListener("keydown", (ev) => {
+        if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+        if (ev.key === "Escape" && liveChromeFullscreen) {
+          ev.preventDefault();
+          toggleLiveFullscreen(false);
+          return;
+        }
+        const specialKeys = ["Enter", "Backspace", "Tab", "Escape", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"];
+        if (specialKeys.includes(ev.key)) {
+          ev.preventDefault();
+          sendLiveAction({ type: "key", key: ev.key });
+        } else if (ev.key && ev.key.length === 1) {
+          ev.preventDefault();
+          sendLiveAction({ type: "key", key: ev.key });
+        }
+      });
     }
 
     async function saveSettingsUI() {
@@ -1717,13 +2063,32 @@
       window.location.replace("/login");
     }
 
+    async function resumeActiveExecutionIfRunning() {
+      try {
+        const res = await fetch("/api/run-progress?since_log=0");
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.ok && data.running) {
+          isRunning = true;
+          lastLogIndex = 0;
+          document.getElementById("btnRun").disabled = true;
+          document.getElementById("btnRun").innerHTML = `<i class="fas fa-spinner fa-spin"></i> Sedang Berjalan...`;
+          document.getElementById("progBox").classList.add("show");
+          openLiveChromePanel({ autoFromExec: true, scroll: false });
+          pollRunProgress();
+        }
+      } catch (e) {}
+    }
+
     window.addEventListener("DOMContentLoaded", () => {
       const savedTheme = localStorage.getItem(THEME_STORAGE_KEY) || "light";
       applyTheme(savedTheme);
-      appendLog("[INFO] Siap digunakan. Mode browser terhubung ke Google Chrome Desktop (CDP).", "log-info");
+      initLiveChromeInteractions();
+      appendLog("[INFO] Siap digunakan. Layar Live Chrome CDP otomatis muncul saat eksekusi & dapat diklik/disentuh.", "log-info");
       checkAuthStatus();
       loadTemplatesFromServer();
       checkChromeStatus(false);
+      resumeActiveExecutionIfRunning();
       setInterval(() => checkChromeStatus(false), 8000);
     });
   </script>

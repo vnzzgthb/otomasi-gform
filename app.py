@@ -77,14 +77,7 @@ class ExecutionStoppedError(Exception):
     pass
 
 
-def _check_stop_or_pause():
-    """Cek Stop & Pause secara instan (dipanggil di setiap field & loop tunggu)."""
-    if STOP_EVENT.is_set():
-        raise ExecutionStoppedError("Eksekusi dihentikan oleh pengguna.")
-    while not PAUSE_EVENT.is_set():
-        if STOP_EVENT.is_set():
-            raise ExecutionStoppedError("Eksekusi dihentikan saat dijeda.")
-        time.sleep(0.2)
+_EXEC_TLS = threading.local()
 
 RUN_STATE = {"running": False, "started_at": None}
 REMOTE_LOGIN_LOCK = threading.RLock()
@@ -92,12 +85,185 @@ REMOTE_LOGIN_STOP = threading.Event()
 REMOTE_LOGIN_QUEUE = queue.Queue()
 REMOTE_LOGIN_STATE = {
     "active": False,
+    "mode": "idle",  # "exec" | "manual" | "idle"
     "url": "",
     "error": "",
     "frame_bytes": b"",
-    "width": 1024,
-    "height": 680,
+    "frame_seq": 0,
+    "frame_ts": 0.0,
+    "width": 1280,
+    "height": 720,
+    "last_client_poll": 0.0,
 }
+
+
+def _drain_live_actions(page) -> bool:
+    """Jalankan semua aksi klik/sentuh/ketik/scroll pada page di thread pemilik Playwright."""
+    if page is None:
+        return False
+    did_action = False
+    vp_w = REMOTE_LOGIN_STATE.get("width") or 1280
+    vp_h = REMOTE_LOGIN_STATE.get("height") or 720
+    vp_checked = False
+
+    for _ in range(30):
+        try:
+            act = REMOTE_LOGIN_QUEUE.get_nowait()
+        except queue.Empty:
+            break
+        try:
+            if page.is_closed():
+                break
+            if not vp_checked:
+                try:
+                    vp = page.evaluate(
+                        "() => ({w: window.innerWidth || document.documentElement.clientWidth || 1280, "
+                        "h: window.innerHeight || document.documentElement.clientHeight || 720})"
+                    )
+                    if vp and vp.get("w") and vp.get("h"):
+                        vp_w = int(vp["w"])
+                        vp_h = int(vp["h"])
+                except Exception:
+                    pass
+                vp_checked = True
+
+            atype = str(act.get("type") or "").strip().lower()
+            if atype in ("click", "tap", "dblclick"):
+                if "nx" in act and "ny" in act:
+                    nx = max(0.0, min(1.0, float(act.get("nx", 0))))
+                    ny = max(0.0, min(1.0, float(act.get("ny", 0))))
+                    x = round(nx * vp_w, 1)
+                    y = round(ny * vp_h, 1)
+                else:
+                    x = float(act.get("x", 0))
+                    y = float(act.get("y", 0))
+                if atype == "dblclick":
+                    page.mouse.dblclick(x, y)
+                else:
+                    page.mouse.click(x, y)
+                did_action = True
+            elif atype == "text":
+                val = str(act.get("value") or "")
+                if val:
+                    try:
+                        page.keyboard.insert_text(val)
+                    except Exception:
+                        page.keyboard.type(val, delay=10)
+                    did_action = True
+                if act.get("enter"):
+                    page.keyboard.press("Enter")
+                    did_action = True
+            elif atype == "key":
+                k = str(act.get("key") or "")
+                if k:
+                    if len(k) == 1:
+                        try:
+                            page.keyboard.insert_text(k)
+                        except Exception:
+                            page.keyboard.type(k)
+                    else:
+                        page.keyboard.press(k)
+                    did_action = True
+            elif atype == "scroll":
+                if "nx" in act and "ny" in act:
+                    nx = max(0.0, min(1.0, float(act.get("nx", 0.5))))
+                    ny = max(0.0, min(1.0, float(act.get("ny", 0.5))))
+                    try:
+                        page.mouse.move(round(nx * vp_w, 1), round(ny * vp_h, 1))
+                    except Exception:
+                        pass
+                dx = float(act.get("dx", 0))
+                dy = float(act.get("dy", 240))
+                page.mouse.wheel(dx, dy)
+                did_action = True
+            elif atype == "goto":
+                u = str(act.get("url") or "").strip()
+                if u and re.match(r"^https?://", u, re.I):
+                    page.goto(u, wait_until="domcontentloaded", timeout=25000)
+                    did_action = True
+            elif atype == "reload":
+                page.reload(wait_until="domcontentloaded", timeout=25000)
+                did_action = True
+            elif atype == "back":
+                page.go_back(wait_until="domcontentloaded", timeout=15000)
+                did_action = True
+        except Exception:
+            pass
+
+    return did_action
+
+
+def _sync_live_chrome(page=None, force: bool = False, mode: str = "exec"):
+    """Sinkronkan input pengguna & tangkap frame JPEG terbaru dari page aktif (thread-safe)."""
+    if page is None:
+        page = getattr(_EXEC_TLS, "page", None)
+    if page is None:
+        return
+    try:
+        if page.is_closed():
+            return
+    except Exception:
+        return
+
+    did_act = _drain_live_actions(page)
+    if did_act:
+        force = True
+        time.sleep(0.06)
+
+    now = time.time()
+    with REMOTE_LOGIN_LOCK:
+        last_ts = REMOTE_LOGIN_STATE["frame_ts"]
+        last_poll = REMOTE_LOGIN_STATE["last_client_poll"]
+
+    # Tangkap frame maks ~3-4 fps saat dipantau atau saat force=True
+    recently_polled = (now - last_poll) < 12.0
+    min_interval = 0.28 if recently_polled else 1.1
+    if not force and (now - last_ts) < min_interval:
+        return
+
+    try:
+        vp_w, vp_h = 1280, 720
+        try:
+            vp = page.evaluate(
+                "() => ({w: window.innerWidth || document.documentElement.clientWidth || 1280, "
+                "h: window.innerHeight || document.documentElement.clientHeight || 720})"
+            )
+            if vp and vp.get("w") and vp.get("h"):
+                vp_w = int(vp["w"])
+                vp_h = int(vp["h"])
+        except Exception:
+            pass
+
+        jpg = page.screenshot(type="jpeg", quality=65)
+        cur_url = page.url or ""
+        with REMOTE_LOGIN_LOCK:
+            REMOTE_LOGIN_STATE["active"] = True
+            REMOTE_LOGIN_STATE["mode"] = mode
+            REMOTE_LOGIN_STATE["frame_bytes"] = jpg
+            REMOTE_LOGIN_STATE["frame_seq"] += 1
+            REMOTE_LOGIN_STATE["frame_ts"] = time.time()
+            REMOTE_LOGIN_STATE["width"] = vp_w
+            REMOTE_LOGIN_STATE["height"] = vp_h
+            REMOTE_LOGIN_STATE["url"] = cur_url
+            REMOTE_LOGIN_STATE["error"] = ""
+    except Exception:
+        pass
+
+
+def _check_stop_or_pause(page=None):
+    """Cek Stop & Pause secara instan + sinkronisasi Live Chrome (interaktif saat jalan & jeda)."""
+    if page is None:
+        page = getattr(_EXEC_TLS, "page", None)
+    if STOP_EVENT.is_set():
+        raise ExecutionStoppedError("Eksekusi dihentikan oleh pengguna.")
+    if page is not None:
+        _sync_live_chrome(page, force=False, mode="exec")
+    while not PAUSE_EVENT.is_set():
+        if STOP_EVENT.is_set():
+            raise ExecutionStoppedError("Eksekusi dihentikan saat dijeda.")
+        if page is not None:
+            _sync_live_chrome(page, force=False, mode="exec")
+        time.sleep(0.22)
 JOB_STATE = {
     "running": False,
     "paused": False,
@@ -1259,13 +1425,17 @@ def wait_for_form_or_login(page):
             body_txt = ""
 
         if "accounts.google.com" in page.url or ("sign in" in body_txt and "google" in body_txt):
-            for _ in range(120):
-                _check_stop_or_pause()
-                time.sleep(1.0)
+            _sync_live_chrome(page, force=True, mode="exec")
+            for _ in range(240):
+                _check_stop_or_pause(page)
+                _sync_live_chrome(page, force=False, mode="exec")
+                time.sleep(0.45)
                 if "accounts.google.com" not in page.url and page.locator('div[role="listitem"]').count() > 0:
+                    _sync_live_chrome(page, force=True, mode="exec")
                     return "ready"
             return "login_timeout"
 
+        _sync_live_chrome(page, force=False, mode="exec")
         time.sleep(0.5)
 
     return "timeout"
@@ -1350,6 +1520,7 @@ def submit_via_playwright(
                 field_logs.append("[DEBUG] Membuat tab baru untuk form di Chrome yang sudah terbuka")
             
             page = target_page
+            _EXEC_TLS.page = page
             field_logs.append(f"[DEBUG] Tab form siap: {page.url[:80]}")
             
             # Pastikan tab fokus
@@ -1362,18 +1533,19 @@ def submit_via_playwright(
             field_logs.append("[DEBUG] Navigasi bersih ke form di tab")
             page.goto(viewform_url, wait_until="domcontentloaded", timeout=35000)
             field_logs.append(f"[DEBUG] Navigasi selesai: {page.url[:80]}")
+            _sync_live_chrome(page, force=True, mode="exec")
 
             state = wait_for_form_or_login(page)
             if state == "login_timeout":
                 return (
                     False,
-                    "Silakan selesaikan login akun Google di jendela Google Chrome desktop yang terbuka, lalu klik Jalankan lagi.",
+                    "Silakan selesaikan login akun Google di panel Live Chrome dashboard, lalu klik Jalankan lagi.",
                     field_logs,
                 )
             if state != "ready":
                 return (
                     False,
-                    f"Halaman pertanyaan form tidak muncul di Chrome desktop. URL saat ini: {page.url}",
+                    f"Halaman pertanyaan form tidak muncul di Chrome. URL saat ini: {page.url}",
                     field_logs,
                 )
 
@@ -1382,7 +1554,8 @@ def submit_via_playwright(
             else:
                 field_logs.append("Formulir masih kosong -> pengosongan formulir dilewati")
 
-            time.sleep(0.5)
+            _sync_live_chrome(page, force=True, mode="exec")
+            time.sleep(0.35)
 
             for current_slide in range(1, total_slide_limit + 1):
                 if page.is_closed():
@@ -1428,8 +1601,9 @@ def submit_via_playwright(
                             raw_val=raw_val,
                             file_abs_path=resolved_files.get(entry_id, ""),
                         )
-                        # Jeda setelah mengisi satu field agar DOM stabil
-                        time.sleep(0.2)
+                        # Jeda setelah mengisi satu field agar DOM stabil & update layar Live Chrome
+                        time.sleep(0.18)
+                        _sync_live_chrome(page, force=False, mode="exec")
                         field_logs.append(
                             f"Slide {current_slide} | {entry_id} [{ftype}] ({excel_col}) -> {detail_fill}"
                         )
@@ -1464,6 +1638,7 @@ def submit_via_playwright(
                                 field_logs,
                             )
                         time.sleep(0.3)
+                        _sync_live_chrome(page, force=True, mode="exec")
                         field_logs.append(f"Berpindah dari Slide {current_slide} ke Slide {current_slide + 1}")
                         continue
 
@@ -1480,7 +1655,8 @@ def submit_via_playwright(
                 if page.is_closed():
                     return False, "Browser tertutup saat submit.", field_logs
             
-            time.sleep(1.0)
+            time.sleep(0.8)
+            _sync_live_chrome(page, force=True, mode="exec")
             
             # Tunggu sampai form sukses diproses (Google Form response page)
             success_indicators = [
@@ -1503,8 +1679,10 @@ def submit_via_playwright(
                 try:
                     cur_url = page.url or ""
                     body_text = norm_text(page.inner_text("body"))
+                    _sync_live_chrome(page, force=False, mode="exec")
                     if "formResponse" in cur_url or any(k in body_text for k in success_indicators):
                         field_logs.append("Sukses: Form terkirim dan terkonfirmasi")
+                        _sync_live_chrome(page, force=True, mode="exec")
                         confirmed = True
                         break
                 except Exception:
@@ -1547,12 +1725,13 @@ def submit_via_playwright(
                     field_logs.append(f"Screenshot error tersimpan: {os.path.basename(screenshot_path)}")
                 except Exception:
                     pass
-            # Cleanup: tutup tab form tapi jangan sent tab Flask
-            # Hanya close kalau keep_page_open=False (baris terakhir atau error)
+            # Cleanup: tutup tab form hanya jika ada lebih dari 1 tab (agar Chrome CDP tidak ikut mati di Linux/Windows)
             if not keep_page_open and page and not page.is_closed():
+                _EXEC_TLS.page = None
                 try:
                     url = page.url
-                    if "docs.google.com/forms" in url and "viewform" in url:
+                    total_tabs = sum(len(c.pages) for c in page.context.browser.contexts) if page.context and page.context.browser else len(page.context.pages)
+                    if "docs.google.com/forms" in url and "viewform" in url and total_tabs > 1:
                         page.close()
                 except Exception:
                     pass
@@ -1676,17 +1855,60 @@ def api_chrome_restart():
     }), status_code
 
 
-def _remote_login_worker(start_url: str):
+_MANUAL_LIVE_RUNNING = threading.Event()
+
+
+def _stop_manual_live_worker(wait_sec: float = 2.0):
+    """Hentikan worker manual Live Chrome dengan aman sebelum worker eksekusi mengambil alih CDP."""
+    if not _MANUAL_LIVE_RUNNING.is_set():
+        return
+    REMOTE_LOGIN_STOP.set()
+    steps = max(1, int(wait_sec / 0.1))
+    for _ in range(steps):
+        if not _MANUAL_LIVE_RUNNING.is_set():
+            break
+        time.sleep(0.1)
+
+
+def _start_manual_live_worker(start_url: str = "", force_goto: bool = False):
+    """Mulai worker Live Chrome mode manual/idle jika belum aktif dan tidak sedang eksekusi."""
+    if RUN_STATE["running"]:
+        return True, "Terhubung ke layar Live Chrome eksekusi yang sedang berjalan."
+    with REMOTE_LOGIN_LOCK:
+        if _MANUAL_LIVE_RUNNING.is_set():
+            if force_goto and start_url and re.match(r"^https?://", start_url, re.I):
+                REMOTE_LOGIN_QUEUE.put({"type": "goto", "url": start_url})
+            return True, "Layar Live Chrome sudah aktif."
+        REMOTE_LOGIN_STOP.clear()
+        _MANUAL_LIVE_RUNNING.set()
+        REMOTE_LOGIN_STATE["active"] = True
+        REMOTE_LOGIN_STATE["mode"] = "manual"
+        REMOTE_LOGIN_STATE["error"] = ""
+        if start_url:
+            REMOTE_LOGIN_STATE["url"] = start_url
+
+    t = threading.Thread(
+        target=_remote_login_worker,
+        args=(start_url, force_goto),
+        daemon=True,
+    )
+    t.start()
+    return True, "Layar Live Chrome aktif di dashboard."
+
+
+def _remote_login_worker(start_url: str = "", force_goto: bool = False):
     pw_ctx = None
     login_page = None
+    created_new_tab = False
     try:
-        cdp_ok, cdp_msg = ensure_chrome_cdp_running(wait_seconds=3)
+        cdp_ok, _ = ensure_chrome_cdp_running(wait_seconds=3)
         if not cdp_ok:
             ok_l, msg_l, _ = launch_or_restart_chrome_cdp(force_restart=False)
             if not ok_l:
                 with REMOTE_LOGIN_LOCK:
                     REMOTE_LOGIN_STATE["error"] = msg_l
                     REMOTE_LOGIN_STATE["active"] = False
+                    REMOTE_LOGIN_STATE["mode"] = "idle"
                 return
 
         pw_ctx = sync_playwright().start()
@@ -1695,76 +1917,61 @@ def _remote_login_worker(start_url: str):
             with REMOTE_LOGIN_LOCK:
                 REMOTE_LOGIN_STATE["error"] = "Chrome CDP tidak memiliki context aktif."
                 REMOTE_LOGIN_STATE["active"] = False
+                REMOTE_LOGIN_STATE["mode"] = "idle"
             return
 
         ctx = browser.contexts[0]
-        login_page = ctx.new_page()
-        try:
-            login_page.set_viewport_size({"width": REMOTE_LOGIN_STATE["width"], "height": REMOTE_LOGIN_STATE["height"]})
-        except Exception:
-            pass
+        # Gunakan tab terakhir yang sudah terbuka agar hemat RAM & tidak menutup Chrome saat selesai
+        valid_pages = [
+            pg for pg in ctx.pages
+            if not pg.is_closed() and not (pg.url or "").startswith("devtools://")
+        ]
+        if valid_pages and not force_goto:
+            login_page = valid_pages[-1]
+        elif valid_pages and force_goto and (valid_pages[-1].url in ("", "about:blank") or "accounts.google.com" in (valid_pages[-1].url or "") or "myaccount.google.com" in (valid_pages[-1].url or "")):
+            login_page = valid_pages[-1]
+        else:
+            login_page = ctx.new_page()
+            created_new_tab = True
+
         try:
             login_page.bring_to_front()
         except Exception:
             pass
 
-        login_page.goto(start_url, wait_until="domcontentloaded", timeout=30000)
+        cur_u = (login_page.url or "").strip()
+        target_u = (start_url or "").strip()
+        if target_u and re.match(r"^https?://", target_u, re.I):
+            if force_goto or cur_u in ("", "about:blank"):
+                login_page.goto(target_u, wait_until="domcontentloaded", timeout=30000)
+        elif cur_u in ("", "about:blank"):
+            login_page.goto("https://accounts.google.com/", wait_until="domcontentloaded", timeout=30000)
 
-        while not REMOTE_LOGIN_STOP.is_set() and not login_page.is_closed():
-            # Proses semua aksi mouse/keyboard dari antrean
-            while True:
-                try:
-                    act = REMOTE_LOGIN_QUEUE.get_nowait()
-                except queue.Empty:
+        _sync_live_chrome(login_page, force=True, mode="manual")
+
+        while not REMOTE_LOGIN_STOP.is_set() and not RUN_STATE["running"]:
+            if login_page.is_closed():
+                # Jika tab ditutup dari dalam halaman, pindah ke tab lain yang masih hidup
+                rem = [pg for pg in ctx.pages if not pg.is_closed()]
+                if not rem:
                     break
-                try:
-                    atype = act.get("type")
-                    if atype == "click":
-                        x = float(act.get("x", 0))
-                        y = float(act.get("y", 0))
-                        login_page.mouse.click(x, y)
-                    elif atype == "text":
-                        val = str(act.get("value") or "")
-                        if val:
-                            login_page.keyboard.type(val, delay=15)
-                        if act.get("enter"):
-                            login_page.keyboard.press("Enter")
-                    elif atype == "key":
-                        k = str(act.get("key") or "")
-                        if k:
-                            login_page.keyboard.press(k)
-                    elif atype == "goto":
-                        u = str(act.get("url") or "").strip()
-                        if u and re.match(r"^https?://", u, re.I):
-                            login_page.goto(u, wait_until="domcontentloaded", timeout=25000)
-                    elif atype == "scroll":
-                        dy = float(act.get("dy", 250))
-                        login_page.mouse.wheel(0, dy)
-                except Exception:
-                    pass
-
-            # Tangkap frame JPEG terbaru untuk ditampilkan di modal dashboard
+                login_page = rem[-1]
             try:
-                jpg = login_page.screenshot(type="jpeg", quality=68)
-                cur_url = login_page.url or ""
-                with REMOTE_LOGIN_LOCK:
-                    REMOTE_LOGIN_STATE["frame_bytes"] = jpg
-                    REMOTE_LOGIN_STATE["url"] = cur_url
-                    REMOTE_LOGIN_STATE["error"] = ""
+                _sync_live_chrome(login_page, force=False, mode="manual")
             except Exception as se:
                 if login_page.is_closed():
                     break
                 with REMOTE_LOGIN_LOCK:
                     REMOTE_LOGIN_STATE["error"] = str(se)
-
-            time.sleep(0.35)
+            time.sleep(0.24)
     except Exception as e:
         with REMOTE_LOGIN_LOCK:
-            REMOTE_LOGIN_STATE["error"] = f"Gagal membuka sesi login Google: {e}"
+            REMOTE_LOGIN_STATE["error"] = f"Gagal menghubungkan Live Chrome: {e}"
     finally:
-        if login_page and not login_page.is_closed():
+        if created_new_tab and login_page and not login_page.is_closed():
             try:
-                login_page.close()
+                if len(login_page.context.pages) > 1:
+                    login_page.close()
             except Exception:
                 pass
         if pw_ctx is not None:
@@ -1772,96 +1979,125 @@ def _remote_login_worker(start_url: str):
                 pw_ctx.stop()
             except Exception:
                 pass
+        _MANUAL_LIVE_RUNNING.clear()
         with REMOTE_LOGIN_LOCK:
-            REMOTE_LOGIN_STATE["active"] = False
-            REMOTE_LOGIN_STATE["frame_bytes"] = b""
+            if not RUN_STATE["running"]:
+                REMOTE_LOGIN_STATE["active"] = False
+                REMOTE_LOGIN_STATE["mode"] = "idle"
 
 
+@app.route("/api/live-chrome/status", methods=["GET"])
 @app.route("/api/google-login/status", methods=["GET"])
 def api_google_login_status():
     with REMOTE_LOGIN_LOCK:
+        is_act = bool(REMOTE_LOGIN_STATE["active"] or RUN_STATE["running"])
+        mode = "exec" if RUN_STATE["running"] else REMOTE_LOGIN_STATE.get("mode", "idle")
         return jsonify({
             "ok": True,
-            "active": bool(REMOTE_LOGIN_STATE["active"]),
+            "active": is_act,
+            "running": bool(RUN_STATE["running"]),
+            "paused": bool(JOB_STATE.get("paused")),
+            "mode": mode,
             "url": REMOTE_LOGIN_STATE["url"],
             "error": REMOTE_LOGIN_STATE["error"],
             "width": REMOTE_LOGIN_STATE["width"],
             "height": REMOTE_LOGIN_STATE["height"],
+            "frame_seq": REMOTE_LOGIN_STATE["frame_seq"],
+            "has_frame": bool(REMOTE_LOGIN_STATE["frame_bytes"]),
         })
 
 
+@app.route("/api/live-chrome/start", methods=["POST"])
 @app.route("/api/google-login/start", methods=["POST"])
 def api_google_login_start():
-    if not _is_admin():
-        return jsonify({"ok": False, "error": "Hanya Admin yang dapat membuka Login Google."}), 403
-    if RUN_STATE["running"]:
-        return jsonify({"ok": False, "error": "Tidak bisa membuka Login Google saat eksekusi sedang berjalan."}), 409
-
     data = request.get_json(silent=True) or {}
-    start_url = (data.get("url") or "").strip() or "https://accounts.google.com/"
+    start_url = (data.get("url") or "").strip()
+    force_goto = bool(data.get("force_goto", bool(start_url)))
 
-    with REMOTE_LOGIN_LOCK:
-        if REMOTE_LOGIN_STATE["active"]:
-            return jsonify({"ok": True, "active": True, "message": "Layar Login Google sudah aktif."})
-        REMOTE_LOGIN_STOP.clear()
-        while not REMOTE_LOGIN_QUEUE.empty():
-            try:
-                REMOTE_LOGIN_QUEUE.get_nowait()
-            except queue.Empty:
-                break
-        REMOTE_LOGIN_STATE["active"] = True
-        REMOTE_LOGIN_STATE["url"] = start_url
-        REMOTE_LOGIN_STATE["error"] = ""
-        REMOTE_LOGIN_STATE["frame_bytes"] = b""
+    if RUN_STATE["running"]:
+        if force_goto and start_url and JOB_STATE.get("paused"):
+            REMOTE_LOGIN_QUEUE.put({"type": "goto", "url": start_url})
+        return jsonify({
+            "ok": True,
+            "active": True,
+            "mode": "exec",
+            "message": "Layar Live Chrome terhubung langsung ke proses eksekusi.",
+        })
 
-    t = threading.Thread(target=_remote_login_worker, args=(start_url,), daemon=True)
-    t.start()
-    return jsonify({"ok": True, "active": True, "message": "Layar Login Google live dibuka langsung di dashboard."})
+    ok, msg = _start_manual_live_worker(start_url=start_url, force_goto=force_goto)
+    return jsonify({"ok": ok, "active": ok, "mode": "manual", "message": msg})
 
 
+@app.route("/api/live-chrome/frame", methods=["GET"])
 @app.route("/api/google-login/frame", methods=["GET"])
 def api_google_login_frame():
+    since_seq = int(request.args.get("since_seq", "0") or 0)
     with REMOTE_LOGIN_LOCK:
+        REMOTE_LOGIN_STATE["last_client_poll"] = time.time()
         jpg = REMOTE_LOGIN_STATE["frame_bytes"]
         cur_url = REMOTE_LOGIN_STATE["url"]
+        seq = REMOTE_LOGIN_STATE["frame_seq"]
+        vp_w = REMOTE_LOGIN_STATE["width"]
+        vp_h = REMOTE_LOGIN_STATE["height"]
+        mode = "exec" if RUN_STATE["running"] else REMOTE_LOGIN_STATE.get("mode", "idle")
     if not jpg:
         return ("", 204)
+    if since_seq > 0 and seq == since_seq:
+        return Response(
+            "",
+            status=204,
+            headers={
+                "Cache-Control": "no-store, no-cache, must-revalidate",
+                "X-Frame-Seq": str(seq),
+                "X-Viewport-Width": str(vp_w),
+                "X-Viewport-Height": str(vp_h),
+                "X-Live-Mode": mode,
+            },
+        )
+    safe_hdr_url = re.sub(r"[\r\n]+", "", cur_url or "")[:300]
     return Response(
         jpg,
         mimetype="image/jpeg",
         headers={
             "Cache-Control": "no-store, no-cache, must-revalidate",
-            "X-Page-Url": cur_url,
+            "X-Page-Url": safe_hdr_url,
+            "X-Frame-Seq": str(seq),
+            "X-Viewport-Width": str(vp_w),
+            "X-Viewport-Height": str(vp_h),
+            "X-Live-Mode": mode,
         },
     )
 
 
+@app.route("/api/live-chrome/action", methods=["POST"])
 @app.route("/api/google-login/action", methods=["POST"])
 def api_google_login_action():
-    if not _is_admin():
-        return jsonify({"ok": False, "error": "Akses ditolak."}), 403
-    if not REMOTE_LOGIN_STATE["active"]:
-        return jsonify({"ok": False, "error": "Sesi login Google tidak aktif."}), 400
     data = request.get_json(silent=True) or {}
+    if not RUN_STATE["running"] and not _MANUAL_LIVE_RUNNING.is_set():
+        # Otomatis bangunkan sesi Live Chrome manual jika pengguna klik/sentuh layar saat idle
+        _start_manual_live_worker(start_url="", force_goto=False)
     REMOTE_LOGIN_QUEUE.put(data)
-    return jsonify({"ok": True})
+    return jsonify({"ok": True, "mode": "exec" if RUN_STATE["running"] else "manual"})
 
 
+@app.route("/api/live-chrome/stop", methods=["POST"])
 @app.route("/api/google-login/stop", methods=["POST"])
 def api_google_login_stop():
-    if not _is_admin():
-        return jsonify({"ok": False, "error": "Akses ditolak."}), 403
-    REMOTE_LOGIN_STOP.set()
-    # Tunggu singkat agar tab login tertutup bersih
-    for _ in range(15):
-        if not REMOTE_LOGIN_STATE["active"]:
-            break
-        time.sleep(0.2)
+    if RUN_STATE["running"]:
+        return jsonify({
+            "ok": True,
+            "active": True,
+            "mode": "exec",
+            "cdp_active": is_cdp_reachable(),
+            "message": "Eksekusi masih berjalan; panel Live Chrome dapat disembunyikan tanpa memutus eksekusi.",
+        })
+    _stop_manual_live_worker(wait_sec=2.0)
     return jsonify({
         "ok": True,
         "active": False,
+        "mode": "idle",
         "cdp_active": is_cdp_reachable(),
-        "message": "Sesi login Google ditutup. Cookie tersimpan dan Chrome CDP siap digunakan.",
+        "message": "Sesi Live Chrome selesai. Cookie login Google tersimpan dan Chrome CDP tetap siap.",
     })
 
 
@@ -2012,6 +2248,7 @@ def run_all():
             "error": "Eksekusi lain sedang berjalan. Tunggu sampai selesai.",
         }), 409
 
+    _stop_manual_live_worker(wait_sec=1.5)
     RUN_STATE["running"] = True
     RUN_STATE["started_at"] = datetime.now().strftime("%H:%M:%S")
     try:
@@ -2231,12 +2468,15 @@ def _run_all_impl():
                 time.sleep(delay_sec)
     finally:
         if pw_ctx is not None:
-            # Tutup tab form yang dibuka otomatis (biarkan tab Flask tetap terbuka)
+            _EXEC_TLS.page = None
+            # Tutup tab form ekstra (sisakan minimal 1 tab agar Chrome CDP tidak ikut keluar)
             try:
                 if cdp_browser is not None:
                     for ctx in cdp_browser.contexts:
-                        for pg in ctx.pages:
+                        for pg in list(ctx.pages):
                             try:
+                                if len(ctx.pages) <= 1:
+                                    break
                                 url = pg.url
                                 if "docs.google.com/forms" in url:
                                     pg.close()
@@ -2737,6 +2977,10 @@ def _background_run_worker(
             if delay_sec > 0 and (pos + 1) < total_target and not STOP_EVENT.is_set():
                 slept = 0.0
                 while slept < delay_sec and not STOP_EVENT.is_set():
+                    try:
+                        _check_stop_or_pause()
+                    except ExecutionStoppedError:
+                        break
                     step = min(0.25, delay_sec - slept)
                     time.sleep(step)
                     slept += step
@@ -2751,12 +2995,15 @@ def _background_run_worker(
             JOB_STATE["error"] = f"Error internal eksekusi: {e}"
         _append_job_log(f"[ERROR] {e}", "log-err")
     finally:
+        _EXEC_TLS.page = None
         if pw_ctx is not None:
             try:
                 if cdp_browser is not None:
                     for ctx in cdp_browser.contexts:
-                        for pg in ctx.pages:
+                        for pg in list(ctx.pages):
                             try:
+                                if len(ctx.pages) <= 1:
+                                    break
                                 if "docs.google.com/forms" in pg.url:
                                     pg.close()
                             except Exception:
@@ -2803,6 +3050,9 @@ def _background_run_worker(
             JOB_STATE["finished_at"] = finished_at
 
         RUN_STATE["running"] = False
+        with REMOTE_LOGIN_LOCK:
+            REMOTE_LOGIN_STATE["mode"] = "idle"
+            REMOTE_LOGIN_STATE["active"] = False
         try:
             RUN_LOCK.release()
         except Exception:
@@ -2860,10 +3110,22 @@ def api_run_start():
     view_url = normalize_form_url(raw_form_url, mode="viewform")
     session_id = datetime.now().strftime("%Y%m%d_%H%M%S")
 
+    _stop_manual_live_worker(wait_sec=1.5)
     STOP_EVENT.clear()
     PAUSE_EVENT.set()
     RUN_STATE["running"] = True
     RUN_STATE["started_at"] = datetime.now().strftime("%H:%M:%S")
+    with REMOTE_LOGIN_LOCK:
+        while not REMOTE_LOGIN_QUEUE.empty():
+            try:
+                REMOTE_LOGIN_QUEUE.get_nowait()
+            except queue.Empty:
+                break
+        REMOTE_LOGIN_STATE["active"] = True
+        REMOTE_LOGIN_STATE["mode"] = "exec"
+        REMOTE_LOGIN_STATE["url"] = view_url
+        REMOTE_LOGIN_STATE["error"] = ""
+        REMOTE_LOGIN_STATE["last_client_poll"] = time.time()
 
     with JOB_LOCK:
         JOB_STATE.update({
