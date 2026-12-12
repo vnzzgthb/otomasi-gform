@@ -1686,6 +1686,7 @@ def api_google_login_status():
         "active": bool(GOOGLE_LOGIN_STATE["active"]),
         "mode": GOOGLE_LOGIN_STATE["mode"],
         "novnc_port": GOOGLE_LOGIN_STATE["novnc_port"],
+        "novnc_url": os.environ.get("NOVNC_URL", "").strip(),
         "has_novnc_tools": has_novnc,
         "is_linux": os.name != "nt",
     })
@@ -1780,10 +1781,20 @@ def api_google_login_toggle():
     procs = []
     env_vnc = os.environ.copy()
     env_vnc["DISPLAY"] = ":99"
+    vnc_log_path = os.path.join(BASE_DIR, "novnc_error.log")
 
     try:
-        # 1. Virtual display :99 (jika belum ada)
-        if not os.path.exists("/tmp/.X99-lock"):
+        # 1. Pastikan Xvfb :99 benar-benar berjalan (hapus lock yatim jika perlu)
+        xvfb_running = (
+            subprocess.run(["pgrep", "-f", "Xvfb :99"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        )
+        if not xvfb_running:
+            for stale in ("/tmp/.X99-lock", "/tmp/.X11-unix/X99"):
+                if os.path.exists(stale):
+                    try:
+                        os.remove(stale)
+                    except Exception:
+                        pass
             p_xvfb = subprocess.Popen(
                 ["Xvfb", ":99", "-screen", "0", "1280x720x24", "-nolisten", "tcp"],
                 stdout=subprocess.DEVNULL,
@@ -1791,7 +1802,7 @@ def api_google_login_toggle():
                 start_new_session=True,
             )
             procs.append(p_xvfb)
-            time.sleep(1.0)
+            time.sleep(1.2)
 
         # 2. Window manager ringan (opsional)
         if shutil.which("fluxbox"):
@@ -1815,6 +1826,7 @@ def api_google_login_toggle():
                 "--disable-gpu",
                 "--no-first-run",
                 "--no-default-browser-check",
+                "--disable-blink-features=AutomationControlled",
                 "--window-size=1280,720",
                 "--window-position=0,0",
                 "https://accounts.google.com/",
@@ -1827,8 +1839,8 @@ def api_google_login_toggle():
         procs.append(p_chr)
         time.sleep(1.5)
 
-        # 4. x11vnc
-        vnc_cmd = ["x11vnc", "-display", ":99", "-forever", "-shared", "-rfbport", "5900"]
+        # 4. x11vnc (bind eksplisit IPv4 127.0.0.1:5900)
+        vnc_cmd = ["x11vnc", "-display", ":99", "-forever", "-shared", "-listen", "127.0.0.1", "-rfbport", "5900"]
         vnc_pass = os.environ.get("VNC_PASS", "").strip()
         if vnc_pass:
             subprocess.run(["x11vnc", "-storepasswd", vnc_pass, "/tmp/vncpass"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -1837,17 +1849,40 @@ def api_google_login_toggle():
             vnc_cmd.append("-nopass")
         p_vnc = subprocess.Popen(vnc_cmd, env=env_vnc, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         procs.append(p_vnc)
-        time.sleep(0.6)
-
-        # 5. websockify + noVNC di port 6080
-        p_ws = subprocess.Popen(
-            ["websockify", "--web", "/usr/share/novnc", str(novnc_port), "localhost:5900"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-        procs.append(p_ws)
         time.sleep(0.8)
+
+        # 5. websockify + noVNC di 0.0.0.0:<novnc_port> -> 127.0.0.1:5900
+        with open(vnc_log_path, "wb") as lf:
+            p_ws = subprocess.Popen(
+                ["websockify", "--web", "/usr/share/novnc", f"0.0.0.0:{novnc_port}", "127.0.0.1:5900"],
+                stdout=lf,
+                stderr=lf,
+                start_new_session=True,
+            )
+        procs.append(p_ws)
+
+        # Verifikasi port noVNC benar-benar aktif (tunggu maks 5 detik)
+        novnc_ready = False
+        for _ in range(10):
+            time.sleep(0.5)
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{novnc_port}/vnc.html", timeout=1.5) as r:
+                    if r.status == 200:
+                        novnc_ready = True
+                        break
+            except Exception:
+                continue
+
+        if not novnc_ready:
+            err_tail = ""
+            try:
+                with open(vnc_log_path, "r", encoding="utf-8", errors="ignore") as f:
+                    err_tail = " | " + f.read().strip()[-240:]
+            except Exception:
+                pass
+            GOOGLE_LOGIN_STATE["procs"] = procs
+            _stop_google_login_procs()
+            return jsonify({"ok": False, "error": f"noVNC gagal aktif di port {novnc_port}{err_tail}"}), 500
 
         GOOGLE_LOGIN_STATE["procs"] = procs
         GOOGLE_LOGIN_STATE["active"] = True
@@ -1858,7 +1893,8 @@ def api_google_login_toggle():
             "active": True,
             "mode": "novnc",
             "novnc_port": novnc_port,
-            "message": f"Mode Login Google aktif! Buka port {novnc_port} untuk login akun Google, lalu matikan toggle setelah selesai.",
+            "novnc_url": os.environ.get("NOVNC_URL", "").strip(),
+            "message": f"Mode Login Google (noVNC) aktif di port {novnc_port}!",
         })
     except Exception as e:
         GOOGLE_LOGIN_STATE["procs"] = procs

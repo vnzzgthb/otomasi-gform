@@ -429,19 +429,26 @@
 
                   <div class="setting-row">
                     <div class="sr-info">
-                      <h4>Mode Login Google Manual</h4>
-                      <p>Aktifkan untuk login akun Google (membuka noVNC di Linux/Armbian/Docker atau Chrome di Windows). Matikan kembali setelah selesai login agar Chrome CDP aktif.</p>
+                      <h4>Login Akun Google (Browser / noVNC)</h4>
+                      <p>Klik untuk langsung membuka halaman Login Google. Setelah selesai login, klik <b>Selesai Login</b> agar Chrome CDP aktif kembali.</p>
                     </div>
-                    <input type="checkbox" class="row-cb" id="tglGoogleLogin" onchange="toggleGoogleLoginUI(this)" />
+                    <button type="button" class="btn btn-primary btn-sm" id="btnGoogleLogin" onclick="handleGoogleLoginClick()">
+                      <i class="fab fa-google"></i> Login Google
+                    </button>
                   </div>
 
                   <div id="googleLoginBox" style="display:none;margin-bottom:12px;padding:12px 14px;border-radius:14px;background:var(--primary-l);border:1px solid var(--border2);">
                     <div id="googleLoginInfo" style="font-size:12.5px;color:var(--text);font-weight:600;margin-bottom:8px;">
                       Mode Login Google sedang aktif.
                     </div>
-                    <a id="btnOpenNoVnc" href="#" target="_blank" rel="noopener" class="btn btn-primary btn-sm" style="display:none;text-decoration:none;">
-                      <i class="fas fa-arrow-up-right-from-square"></i> Buka Layar Login Google (noVNC)
-                    </a>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                      <a id="btnOpenNoVnc" href="#" target="_blank" rel="noopener" class="btn btn-soft btn-sm" style="display:none;text-decoration:none;">
+                        <i class="fas fa-arrow-up-right-from-square"></i> Buka Layar Login (noVNC)
+                      </a>
+                      <button type="button" class="btn btn-green btn-sm" id="btnGoogleLoginDone" onclick="finishGoogleLogin()">
+                        <i class="fas fa-circle-check"></i> Selesai Login &amp; Aktifkan CDP
+                      </button>
+                    </div>
                   </div>
 
                   <div class="btn-row">
@@ -1489,10 +1496,17 @@
 
         const isAdmin = !!data.is_admin;
         document.getElementById("btnSaveSettings").disabled = !isAdmin;
-        document.getElementById("tglGoogleLogin").disabled = !isAdmin;
+        document.getElementById("btnGoogleLogin").disabled = !isAdmin;
         document.getElementById("userMgmtSection").style.display = isAdmin ? "block" : "none";
         loadGoogleLoginStatus();
       } catch (e) {}
+    }
+
+    let googleLoginActive = false;
+
+    function buildNoVncUrl(port, customUrl) {
+      if (customUrl) return customUrl;
+      return `http://${window.location.hostname}:${port || 6080}/vnc.html?autoconnect=1&resize=scale`;
     }
 
     async function loadGoogleLoginStatus() {
@@ -1500,49 +1514,120 @@
         const res = await fetch("/api/google-login/status");
         const data = await res.json();
         if (!data.ok) return;
-        const cb = document.getElementById("tglGoogleLogin");
+        googleLoginActive = !!data.active;
+        const btn = document.getElementById("btnGoogleLogin");
         const box = document.getElementById("googleLoginBox");
         const info = document.getElementById("googleLoginInfo");
         const link = document.getElementById("btnOpenNoVnc");
-        if (cb) cb.checked = !!data.active;
-        if (box) box.style.display = data.active ? "block" : "none";
-        if (data.active && data.mode === "novnc") {
+
+        if (btn) {
+          if (googleLoginActive) {
+            btn.className = "btn btn-green btn-sm";
+            btn.innerHTML = `<i class="fas fa-circle-check"></i> Selesai Login`;
+          } else {
+            btn.className = "btn btn-primary btn-sm";
+            btn.innerHTML = `<i class="fab fa-google"></i> Login Google`;
+          }
+        }
+        if (box) box.style.display = googleLoginActive ? "block" : "none";
+
+        if (googleLoginActive && data.mode === "novnc") {
           const port = data.novnc_port || 6080;
-          const vncUrl = `${window.location.protocol}//${window.location.hostname}:${port}/vnc.html?autoconnect=1&resize=scale`;
-          info.textContent = `Mode Login Google (noVNC) aktif di port ${port}. Klik tombol di bawah untuk login, lalu matikan toggle setelah selesai.`;
+          const customUrl = (data.novnc_url || "").trim();
+          const isHttpsWithoutCustom = window.location.protocol === "https:" && !customUrl;
+          const vncUrl = buildNoVncUrl(port, customUrl);
+          info.innerHTML = isHttpsWithoutCustom
+            ? `Layar Login Google (noVNC) aktif di port <b>${port}</b>.<br><span style="font-weight:400;color:var(--muted)">Buka via jaringan lokal <code>http://&lt;IP-SERVER&gt;:${port}/vnc.html</code> atau set <code>NOVNC_URL</code> di <code>.env</code> untuk akses lewat Cloudflare Tunnel.</span>`
+            : `Layar Login Google (noVNC) aktif! Selesaikan login di tab yang terbuka, lalu klik <b>Selesai Login</b>.`;
           link.href = vncUrl;
-          link.style.display = "inline-flex";
-        } else if (data.active) {
-          info.textContent = "Halaman login Google sudah dibuka di jendela Chrome. Selesaikan login lalu matikan toggle ini.";
+          link.style.display = isHttpsWithoutCustom ? "none" : "inline-flex";
+        } else if (googleLoginActive) {
+          info.textContent = "Halaman login Google sudah dibuka di jendela Chrome. Selesaikan login lalu klik Selesai Login.";
           link.style.display = "none";
         }
       } catch (e) {}
     }
 
-    async function toggleGoogleLoginUI(cb) {
-      const enable = cb.checked;
-      cb.disabled = true;
-      showPopup(enable ? "Mengaktifkan Mode Login Google..." : "Mematikan Mode Login & menyalakan Chrome CDP...", "ok");
+    async function handleGoogleLoginClick() {
+      if (googleLoginActive) {
+        return finishGoogleLogin();
+      }
+      const btn = document.getElementById("btnGoogleLogin");
+      btn.disabled = true;
+      btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i> Membuka...`;
+
+      // Siapkan tab lebih dulu agar tidak diblokir popup blocker (khusus HTTP/LAN atau saat NOVNC_URL diset)
+      let preWin = null;
+      if (window.location.protocol === "http:") {
+        preWin = window.open("about:blank", "_blank");
+      }
+
       try {
         const res = await fetch("/api/google-login/toggle", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ enable })
+          body: JSON.stringify({ enable: true })
         });
         const data = await res.json();
         if (!res.ok || !data.ok) {
-          cb.checked = !enable;
-          showPopup(data.error || "Gagal mengubah mode login Google.", "err");
+          if (preWin) preWin.close();
+          showPopup(data.error || "Gagal membuka mode login Google.", "err");
           appendLog(`[LOGIN GOOGLE ERROR] ${data.error || "Gagal"}`, "log-err");
-        } else {
-          showPopup(data.message || "Status mode login Google diperbarui.", "ok");
-          appendLog(`[LOGIN GOOGLE] ${data.message}`, "log-info");
+          return;
+        }
+        showPopup(data.message || "Mode Login Google aktif.", "ok");
+        appendLog(`[LOGIN GOOGLE] ${data.message}`, "log-info");
+
+        if (data.mode === "novnc") {
+          const customUrl = (data.novnc_url || "").trim();
+          const vncUrl = buildNoVncUrl(data.novnc_port || 6080, customUrl);
+          const canAutoOpen = customUrl || window.location.protocol === "http:";
+          if (canAutoOpen) {
+            if (preWin && !preWin.closed) {
+              preWin.location.href = vncUrl;
+            } else {
+              window.open(vncUrl, "_blank");
+            }
+          } else if (preWin) {
+            preWin.close();
+          }
+        } else if (preWin) {
+          preWin.close();
         }
       } catch (e) {
-        cb.checked = !enable;
+        if (preWin) preWin.close();
         showPopup("Gagal menghubungi server.", "err");
       } finally {
-        cb.disabled = false;
+        btn.disabled = false;
+        loadGoogleLoginStatus();
+        checkChromeStatus(false);
+      }
+    }
+
+    async function finishGoogleLogin() {
+      const btn = document.getElementById("btnGoogleLogin");
+      const btnDone = document.getElementById("btnGoogleLoginDone");
+      if (btn) { btn.disabled = true; btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i> Mengaktifkan CDP...`; }
+      if (btnDone) btnDone.disabled = true;
+
+      try {
+        const res = await fetch("/api/google-login/toggle", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enable: false })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          showPopup(data.error || "Gagal mematikan mode login.", "err");
+        } else {
+          showPopup(data.message || "Chrome CDP aktif kembali.", "ok");
+          appendLog(`[LOGIN GOOGLE] ${data.message}`, "log-ok");
+        }
+      } catch (e) {
+        showPopup("Gagal menghubungi server.", "err");
+      } finally {
+        if (btn) btn.disabled = false;
+        if (btnDone) btnDone.disabled = false;
         loadGoogleLoginStatus();
         checkChromeStatus(false);
       }
