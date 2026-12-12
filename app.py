@@ -224,14 +224,37 @@ def launch_or_restart_chrome_cdp(force_restart: bool = False) -> tuple[bool, str
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-dev-shm-usage",
+        "--disable-blink-features=AutomationControlled",
+        "--window-size=1280,720",
     ]
 
+    launch_env = os.environ.copy()
     if os.name != "nt":
         args.extend(["--no-sandbox", "--disable-gpu"])
-        # Jika Linux tanpa GUI ($DISPLAY & $WAYLAND_DISPLAY kosong), jalankan headless=new (kecuali binary headless_shell)
         is_hs = os.path.basename(chrome_exe).lower().startswith("headless_shell")
-        if not is_hs and not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
-            args.append("--headless=new")
+        if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+            # Jika Xvfb tersedia (Armbian/Linux/Docker), pakai virtual display 1280x720 (bukan HeadlessChrome 800x600)
+            if not is_hs and shutil.which("Xvfb"):
+                xvfb_ok = (
+                    subprocess.run(["pgrep", "-f", "Xvfb :99"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+                )
+                if not xvfb_ok:
+                    for stale in ("/tmp/.X99-lock", "/tmp/.X11-unix/X99"):
+                        if os.path.exists(stale):
+                            try:
+                                os.remove(stale)
+                            except Exception:
+                                pass
+                    subprocess.Popen(
+                        ["Xvfb", ":99", "-screen", "0", "1280x720x24", "-nolisten", "tcp"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                    time.sleep(1.0)
+                launch_env["DISPLAY"] = ":99"
+            elif not is_hs:
+                args.append("--headless=new")
 
     args.append("about:blank")
 
@@ -242,6 +265,7 @@ def launch_or_restart_chrome_cdp(force_restart: bool = False) -> tuple[bool, str
         popen_kwargs = {
             "stdout": subprocess.DEVNULL,
             "stderr": err_fp,
+            "env": launch_env,
         }
         if os.name == "nt":
             popen_kwargs["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
@@ -1816,10 +1840,12 @@ def api_google_login_toggle():
             procs.append(p_wm)
             time.sleep(0.5)
 
-        # 3. Chromium headful di :99 dengan profil yang SAMA (chrome_real_session)
+        # 3. Chromium headful di :99 dengan profil yang SAMA (chrome_real_session) + tetap aktifkan CDP port
         p_chr = subprocess.Popen(
             [
                 chrome_exe,
+                f"--remote-debugging-port={CDP_PORT}",
+                "--remote-allow-origins=*",
                 f"--user-data-dir={PROFILE_FOLDER}",
                 "--no-sandbox",
                 "--disable-dev-shm-usage",

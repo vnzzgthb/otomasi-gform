@@ -66,10 +66,21 @@ if [ -n "$CHROME_BIN" ]; then
     "--disable-dev-shm-usage"
   )
 
-  # Jika berjalan di Linux Server tanpa GUI ($DISPLAY kosong), pakai headless=new
+  # Jika berjalan di Linux Server tanpa GUI ($DISPLAY kosong), prioritaskan Xvfb 1280x720 agar bukan HeadlessChrome 800x600
   if [ "$(uname -s)" = "Linux" ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
-    echo "      Mode Linux Headless terdeteksi (DISPLAY kosong) -> menjalankan Chromium --headless=new"
-    CHROME_ARGS+=("--headless=new" "--no-sandbox" "--disable-gpu")
+    CHROME_ARGS+=("--no-sandbox" "--disable-gpu" "--disable-blink-features=AutomationControlled" "--window-size=1280,720")
+    if command -v Xvfb >/dev/null 2>&1; then
+      echo "      Mode Linux Xvfb terdeteksi -> menjalankan Chromium di virtual display :99 (1280x720)"
+      if ! pgrep -f "Xvfb :99" >/dev/null 2>&1; then
+        rm -f /tmp/.X99-lock /tmp/.X11-unix/X99 2>/dev/null || true
+        Xvfb :99 -screen 0 1280x720x24 -nolisten tcp >/dev/null 2>&1 &
+        sleep 1
+      fi
+      export DISPLAY=:99
+    else
+      echo "      Mode Linux Headless terdeteksi (Xvfb tidak ada) -> menjalankan Chromium --headless=new"
+      CHROME_ARGS+=("--headless=new")
+    fi
   fi
 
   "$CHROME_BIN" "${CHROME_ARGS[@]}" "about:blank" >/dev/null 2>&1 &
