@@ -329,9 +329,14 @@ def _sync_live_chrome(page=None, force: bool = False, mode: str = "exec"):
         last_ts = REMOTE_LOGIN_STATE["frame_ts"]
         last_poll = REMOTE_LOGIN_STATE["last_client_poll"]
 
-    # Tangkap frame maks ~3-4 fps saat dipantau atau saat force=True
+    # Tangkap frame dengan throttle ramah CPU (lebih ringan saat eksekusi berjalan di Armbian)
     recently_polled = (now - last_poll) < 12.0
-    min_interval = 0.28 if recently_polled else 1.1
+    if mode == "exec" and PAUSE_EVENT.is_set():
+        min_interval = 0.55 if recently_polled else 1.5
+        jpg_quality = 55
+    else:
+        min_interval = 0.28 if recently_polled else 1.1
+        jpg_quality = 65
     if not force and (now - last_ts) < min_interval:
         return
 
@@ -348,7 +353,7 @@ def _sync_live_chrome(page=None, force: bool = False, mode: str = "exec"):
         except Exception:
             pass
 
-        jpg = page.screenshot(type="jpeg", quality=65)
+        jpg = page.screenshot(type="jpeg", quality=jpg_quality)
         cur_url = page.url or ""
         with REMOTE_LOGIN_LOCK:
             REMOTE_LOGIN_STATE["active"] = True
@@ -805,7 +810,8 @@ def find_question_block(blocks_list: list, all_items_locator, entry_id: str, fal
     return None
 
 
-def clear_existing_uploaded_file(page, question_block):
+def clear_existing_uploaded_file(page, question_block) -> bool:
+    cleared = False
     remove_btns = question_block.locator("button, div[role='button'], span[role='button']").filter(
         has_text=re.compile(r"^(remove|hapus|x|clear|batal)$", re.I)
     )
@@ -815,7 +821,8 @@ def clear_existing_uploaded_file(page, question_block):
                 btn = remove_btns.nth(idx)
                 if btn.is_visible():
                     btn.click(force=True, timeout=2000)
-                    time.sleep(0.4)
+                    cleared = True
+                    time.sleep(0.2)
             except Exception:
                 continue
 
@@ -824,9 +831,11 @@ def clear_existing_uploaded_file(page, question_block):
         try:
             if aria_remove.first.is_visible():
                 aria_remove.first.click(force=True, timeout=2000)
-                time.sleep(0.4)
+                cleared = True
+                time.sleep(0.2)
         except Exception:
             pass
+    return cleared
 
 
 def _find_picker_file_input_or_browse(page):
@@ -866,16 +875,41 @@ def upload_and_verify_file(page, question_block, raw_val: str, file_abs_path: st
     if not file_abs_path or not os.path.isfile(file_abs_path):
         raise FileNotFoundError(f"File tidak ditemukan di PC/folder foto: '{raw_val}'")
 
+    t_start = time.time()
     _check_stop_or_pause()
     file_size_kb = round(os.path.getsize(file_abs_path) / 1024, 1)
     file_name = os.path.basename(file_abs_path)
     file_name_norm = norm_text(file_name)
 
-    question_block.scroll_into_view_if_needed()
-    time.sleep(0.3)
+    def _is_uploaded_in_block() -> bool:
+        try:
+            if page.is_closed():
+                raise RuntimeError("Halaman browser tertutup saat proses upload foto berlangsung.")
+            block_txt = norm_text(question_block.inner_text())
+        except ExecutionStoppedError:
+            raise
+        except Exception:
+            block_txt = ""
 
-    clear_existing_uploaded_file(page, question_block)
-    time.sleep(0.3)
+        if any(k in block_txt for k in ["uploading", "mengunggah", "memproses"]):
+            return False
+
+        if file_name_norm in block_txt:
+            return True
+
+        try:
+            if question_block.locator(
+                '[aria-label*="remove" i], [aria-label*="hapus" i], [aria-label*="delete" i]'
+            ).count() > 0:
+                return True
+        except Exception:
+            pass
+
+        return any(k in block_txt for k in ["uploaded", "terunggah", "remove", "hapus"])
+
+    question_block.scroll_into_view_if_needed()
+    if clear_existing_uploaded_file(page, question_block):
+        time.sleep(0.15)
 
     # 1. Cek jika sudah ada input[type="file"] langsung pada blok pertanyaan
     file_inputs = question_block.locator('input[type="file"]')
@@ -901,117 +935,110 @@ def upload_and_verify_file(page, question_block, raw_val: str, file_abs_path: st
         # 3. Tunggu iframe Google Drive Picker ("Sisipkan file") muncul via frame_locator
         picker_iframe_sel = 'div.picker-dialog iframe, iframe[src*="picker"]'
         try:
-            page.locator(picker_iframe_sel).first.wait_for(state="visible", timeout=15000)
+            page.locator(picker_iframe_sel).first.wait_for(state="visible", timeout=6000)
         except Exception:
             # Coba klik ulang sekali jika klik pertama belum memicu modal
             _check_stop_or_pause()
             upload_btn.first.click(force=True, timeout=5000)
-            page.locator(picker_iframe_sel).first.wait_for(state="visible", timeout=15000)
+            page.locator(picker_iframe_sel).first.wait_for(state="visible", timeout=12000)
 
         picker = page.frame_locator(picker_iframe_sel).first
         jel_btn = picker.locator('button, div[role="button"]').filter(
             has_text=re.compile(r"jelajah|browse|pilih file|select files|select a file", re.I)
         )
-        jel_btn.first.wait_for(state="visible", timeout=15000)
+        jel_btn.first.wait_for(state="visible", timeout=12000)
         _check_stop_or_pause()
 
-        # 4. Klik "Jelajah" / "Browse" dengan expect_file_chooser & tunggu upload ke Google Drive selesai
-        try:
-            with page.expect_response(lambda r: "upload/drive" in r.url, timeout=30000):
-                with page.expect_file_chooser(timeout=12000) as fc_info:
-                    jel_btn.first.click(timeout=5000)
-                fc_info.value.set_files(file_abs_path)
-        except ExecutionStoppedError:
-            raise
-        except Exception:
-            # Fallback jika expect_response timeout (misal koneksi lambat / format endpoint berbeda)
+        # 4. Pasang listener non-blocking untuk mendeteksi HTTP 200 upload Google Drive secara instan
+        upload_resp = {"done_at": 0.0}
+
+        def _on_upload_resp(resp):
             try:
-                with page.expect_file_chooser(timeout=10000) as fc_info:
-                    jel_btn.first.click(force=True, timeout=5000)
-                fc_info.value.set_files(file_abs_path)
+                u = (resp.url or "").lower()
+                if "upload" in u and ("drive" in u or "google" in u) and resp.status in (200, 201):
+                    upload_resp["done_at"] = time.time()
             except Exception:
                 pass
 
-        # 5. Tunggu hingga 4 detik untuk auto-close Picker; jika masih terbuka, pilih dari tab "Terbaru" -> "Sisipkan"
-        for _ in range(8):
-            _check_stop_or_pause()
-            time.sleep(0.5)
-            dlg_vis = (
-                page.locator("div.picker-dialog").first.is_visible()
-                if page.locator("div.picker-dialog").count() > 0
-                else False
-            )
-            if not dlg_vis:
-                break
+        page.on("response", _on_upload_resp)
+        try:
+            # Klik "Jelajah" / "Browse" dengan expect_file_chooser (tanpa blocking expect_response 30 detik!)
+            with page.expect_file_chooser(timeout=10000) as fc_info:
+                jel_btn.first.click(timeout=5000)
+            fc_info.value.set_files(file_abs_path)
 
-        dlg_vis = (
-            page.locator("div.picker-dialog").first.is_visible()
-            if page.locator("div.picker-dialog").count() > 0
-            else False
-        )
-        if dlg_vis:
-            _check_stop_or_pause()
-            rec_tab = picker.locator('[role="tab"], button, div').filter(
-                has_text=re.compile(r"^(terbaru|recent)$", re.I)
-            )
-            if rec_tab.count() > 0:
-                rec_tab.first.click(timeout=5000)
-                target_item = picker.get_by_text(file_name, exact=False).first
-                target_item.wait_for(state="visible", timeout=15000)
-                target_item.click(timeout=5000)
-                time.sleep(0.6)
-                ins_btn = picker.locator('button, div[role="button"]').filter(
-                    has_text=re.compile(r"^(sisipkan|insert|pilih|select)$", re.I)
+            # 5. Pantau cepat (tiap 0.2s): langsung selesai jika Picker auto-close atau blok form sudah terisi.
+            #    Jika upload HTTP 200 sudah selesai >1.2s tetapi Picker masih terbuka, langsung klik Terbaru -> Sisipkan.
+            picker_fallback_tried = False
+            upload_sent_at = time.time()
+            for _ in range(120):  # maks 24 detik
+                _check_stop_or_pause()
+                if _is_uploaded_in_block():
+                    elapsed = time.time() - t_start
+                    return f"Terupload & terverifikasi: {file_name} ({file_size_kb} KB, {elapsed:.1f}s)"
+
+                dlg_loc = page.locator("div.picker-dialog")
+                dlg_vis = dlg_loc.first.is_visible() if dlg_loc.count() > 0 else False
+                if not dlg_vis:
+                    break
+
+                now = time.time()
+                ready_for_recent_fallback = (
+                    not picker_fallback_tried
+                    and (
+                        (upload_resp["done_at"] > 0 and (now - upload_resp["done_at"]) >= 1.2)
+                        or (now - upload_sent_at >= 6.0)
+                    )
                 )
-                if ins_btn.count() > 0:
-                    ins_btn.first.click(timeout=5000)
-                else:
-                    target_item.dblclick(timeout=5000)
-                time.sleep(1.0)
+                if ready_for_recent_fallback:
+                    picker_fallback_tried = True
+                    try:
+                        rec_tab = picker.locator('[role="tab"], button, div').filter(
+                            has_text=re.compile(r"^(terbaru|recent)$", re.I)
+                        )
+                        if rec_tab.count() > 0:
+                            rec_tab.first.click(timeout=4000)
+                            target_item = picker.get_by_text(file_name, exact=False).first
+                            target_item.wait_for(state="visible", timeout=8000)
+                            target_item.click(timeout=4000)
+                            time.sleep(0.25)
+                            ins_btn = picker.locator('button, div[role="button"]').filter(
+                                has_text=re.compile(r"^(sisipkan|insert|pilih|select)$", re.I)
+                            )
+                            if ins_btn.count() > 0:
+                                ins_btn.first.click(timeout=4000)
+                            else:
+                                target_item.dblclick(timeout=4000)
+                            time.sleep(0.35)
+                    except ExecutionStoppedError:
+                        raise
+                    except Exception:
+                        pass
 
-    # 6. Verifikasi hingga 30 detik (60 x 0.5s) sampai nama file / tombol hapus muncul di blok pertanyaan
+                time.sleep(0.2)
+        finally:
+            try:
+                page.remove_listener("response", _on_upload_resp)
+            except Exception:
+                pass
+
+    # 6. Verifikasi cepat (tiap 0.2s, maks 16 detik) sampai nama file / tombol hapus muncul di blok pertanyaan
     verified = False
-    for _ in range(60):
+    for _ in range(80):
         _check_stop_or_pause()
-        try:
-            if page.is_closed():
-                raise RuntimeError("Halaman browser tertutup saat proses upload foto berlangsung.")
-            block_txt = norm_text(question_block.inner_text())
-        except ExecutionStoppedError:
-            raise
-        except Exception:
-            block_txt = ""
-
-        has_remove_ctrl = False
-        try:
-            rem_cnt = question_block.locator(
-                '[aria-label*="remove" i], [aria-label*="hapus" i], [aria-label*="delete" i]'
-            ).count()
-            has_remove_ctrl = rem_cnt > 0
-        except Exception:
-            has_remove_ctrl = False
-
-        has_file_name = file_name_norm in block_txt
-        has_done_marker = has_remove_ctrl or any(
-            k in block_txt for k in ["uploaded", "terunggah", "remove", "hapus"]
-        )
-        still_uploading = any(
-            k in block_txt for k in ["uploading", "mengunggah", "memproses"]
-        )
-
-        if (has_file_name or has_done_marker) and not still_uploading:
+        if _is_uploaded_in_block():
             verified = True
-            time.sleep(0.4)
+            time.sleep(0.12)
             break
-
-        time.sleep(0.5)
+        time.sleep(0.2)
 
     if not verified:
         raise RuntimeError(
             f"Upload file '{file_name}' timeout atau belum terkonfirmasi pada form."
         )
 
-    return f"Terupload & terverifikasi: {file_name} ({file_size_kb} KB)"
+    elapsed = time.time() - t_start
+    return f"Terupload & terverifikasi: {file_name} ({file_size_kb} KB, {elapsed:.1f}s)"
 
 
 def parse_date_parts(raw_val: str):
