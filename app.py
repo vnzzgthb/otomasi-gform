@@ -1865,17 +1865,52 @@ def api_google_login_toggle():
         procs.append(p_chr)
         time.sleep(1.5)
 
-        # 4. x11vnc (bind eksplisit IPv4 127.0.0.1:5900)
-        vnc_cmd = ["x11vnc", "-display", ":99", "-forever", "-shared", "-listen", "127.0.0.1", "-rfbport", "5900"]
+        # 4. x11vnc (bind eksplisit IPv4 127.0.0.1:5900 + flag stabil untuk Xvfb Ubuntu 24.04/Armbian)
+        x11vnc_log_path = os.path.join(BASE_DIR, "x11vnc_error.log")
+        vnc_cmd = [
+            "x11vnc",
+            "-display", ":99",
+            "-forever",
+            "-shared",
+            "-listen", "127.0.0.1",
+            "-rfbport", "5900",
+            "-noxrecord",
+            "-noxfixes",
+            "-noxdamage",
+        ]
         vnc_pass = os.environ.get("VNC_PASS", "").strip()
         if vnc_pass:
             subprocess.run(["x11vnc", "-storepasswd", vnc_pass, "/tmp/vncpass"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             vnc_cmd.extend(["-rfbauth", "/tmp/vncpass"])
         else:
             vnc_cmd.append("-nopass")
-        p_vnc = subprocess.Popen(vnc_cmd, env=env_vnc, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        with open(x11vnc_log_path, "wb") as xlf:
+            p_vnc = subprocess.Popen(vnc_cmd, env=env_vnc, stdout=xlf, stderr=xlf, start_new_session=True)
         procs.append(p_vnc)
-        time.sleep(0.8)
+
+        # Verifikasi port 5900 (x11vnc) benar-benar listening sebelum mulai websockify
+        import socket
+        vnc_ready = False
+        for _ in range(12):
+            time.sleep(0.4)
+            try:
+                with socket.create_connection(("127.0.0.1", 5900), timeout=1.0):
+                    vnc_ready = True
+                    break
+            except Exception:
+                if p_vnc.poll() is not None:
+                    break
+
+        if not vnc_ready:
+            x_err = ""
+            try:
+                with open(x11vnc_log_path, "r", encoding="utf-8", errors="ignore") as f:
+                    x_err = " | " + f.read().strip()[-240:]
+            except Exception:
+                pass
+            GOOGLE_LOGIN_STATE["procs"] = procs
+            _stop_google_login_procs()
+            return jsonify({"ok": False, "error": f"x11vnc gagal aktif di port 5900{x_err}"}), 500
 
         # 5. websockify + noVNC di 0.0.0.0:<novnc_port> -> 127.0.0.1:5900
         with open(vnc_log_path, "wb") as lf:
