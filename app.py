@@ -1962,9 +1962,72 @@ def login_page():
     return resp
 
 
+def _clear_google_session() -> bool:
+    """Hapus semua cookie sesi Google dari Chrome CDP agar sesi tidak tersimpan antar pengguna."""
+    if RUN_STATE["running"]:
+        return False
+
+    _stop_manual_live_worker(wait_sec=1.5)
+    cleared = False
+
+    if is_cdp_reachable():
+        pw_tmp = None
+        try:
+            pw_tmp = sync_playwright().start()
+            br = pw_tmp.chromium.connect_over_cdp(CDP_URL, timeout=3000)
+            for ctx in br.contexts:
+                try:
+                    ctx.clear_cookies()
+                    cleared = True
+                except Exception:
+                    pass
+                pages = [pg for pg in ctx.pages if not pg.is_closed()]
+                for idx, pg in enumerate(pages):
+                    try:
+                        if idx < len(pages) - 1:
+                            pg.close()
+                        else:
+                            pg.goto("about:blank", wait_until="domcontentloaded", timeout=5000)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        finally:
+            if pw_tmp is not None:
+                try:
+                    pw_tmp.stop()
+                except Exception:
+                    pass
+    else:
+        for rel in (
+            os.path.join("Default", "Network", "Cookies"),
+            os.path.join("Default", "Network", "Cookies-journal"),
+            os.path.join("Default", "Cookies"),
+            os.path.join("Default", "Cookies-journal"),
+        ):
+            fpath = os.path.join(PROFILE_FOLDER, rel)
+            if os.path.isfile(fpath):
+                try:
+                    os.remove(fpath)
+                    cleared = True
+                except Exception:
+                    pass
+
+    with REMOTE_LOGIN_LOCK:
+        GOOGLE_AUTH_STATE["logged_in"] = False
+        GOOGLE_AUTH_STATE["checked"] = True
+        GOOGLE_AUTH_STATE["email"] = ""
+        GOOGLE_AUTH_STATE["source"] = "cleared"
+        GOOGLE_AUTH_STATE["checked_at"] = time.time()
+        REMOTE_LOGIN_STATE["frame_bytes"] = b""
+        REMOTE_LOGIN_STATE["url"] = ""
+    return cleared
+
+
 @app.route("/logout", methods=["GET", "POST"])
 def logout_page():
     _clear_and_revoke_session()
+    _clear_google_session()
     resp = redirect(url_for("login_page"))
     resp.delete_cookie(app.config.get("SESSION_COOKIE_NAME", "session"), path="/")
     resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
@@ -1992,6 +2055,7 @@ def api_auth_login():
     password = str(data.get("password") or "")
     matched = verify_user_credentials(username, password, APP_USER, APP_PASS, USERS_FILE)
     if matched:
+        _clear_google_session()
         session.clear()
         session.permanent = True
         session["authenticated"] = True
@@ -2005,6 +2069,7 @@ def api_auth_login():
 @app.route("/api/auth/logout", methods=["POST"])
 def api_auth_logout():
     _clear_and_revoke_session()
+    _clear_google_session()
     resp = jsonify({"ok": True, "success": True})
     resp.delete_cookie(app.config.get("SESSION_COOKIE_NAME", "session"), path="/")
     resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"

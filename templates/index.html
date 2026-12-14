@@ -1715,9 +1715,9 @@
       if (desc) {
         desc.innerHTML = googleLoggedIn
           ? (googleEmail
-              ? `Akun Google aktif: <b>${escapeHtml(googleEmail)}</b>. Cookie tersimpan di profil Chrome CDP dan siap menjalankan form yang membutuhkan login.`
-              : `Sesi akun Google sudah aktif di Chrome CDP. Anda siap menjalankan otomatisasi Google Form (termasuk upload file).`)
-          : `Belum ada akun Google yang login di Chrome CDP. Silakan klik/sentuh layar Live Chrome di bawah untuk login akun Google Anda.`;
+              ? `Akun Google aktif sementara: <b>${escapeHtml(googleEmail)}</b>. Sesi otomatis dihapus saat Anda logout atau login ulang (aman untuk akses publik).`
+              : `Sesi akun Google aktif sementara untuk sesi ini. Cookie otomatis dihapus saat Anda logout atau login ulang.`)
+          : `Belum login Google. Silakan login di layar Live Chrome di bawah — sesi tidak disimpan permanen dan otomatis terhapus saat keluar.`;
       }
     }
 
