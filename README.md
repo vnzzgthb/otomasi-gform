@@ -14,7 +14,7 @@ Aplikasi web modern berbasis **Flask + Playwright (Chrome CDP)** untuk mengotoma
   - Otomatis tampil di **Dashboard** saat eksekusi berjalan (dapat diatur di menu Pengaturan).
   - Berjalan **100% melalui port `5000`** — tidak butuh port tambahan (VNC/6080) sehingga langsung cocok dengan **CasaOS** maupun **Cloudflare Tunnel**.
 - **Menu Khusus `Login Google` di Sidebar Kiri:** Dilengkapi indikator status real-time (**`Login`** / **`Belum`**) agar sesi Google selalu siap sebelum mengisi form.
-- **Kontrol Eksekusi & Keamanan:** Progress real-time, **Jeda**, **Berhenti**, **Ulangi Gagal**, **Pilih Rentang Baris**, **Pre-Check**, **Galeri Foto**, **Riwayat Sesi + CSV**, **Screenshot Error**, **Multi-User (Admin/Operator)**, login ID/Password (`AUTH_ENABLED=true`), revokasi sesi saat logout, HTTP Security Headers, dan `ProxyFix`.
+- **Kontrol Eksekusi & Keamanan:** Progress real-time, **Jeda**, **Berhenti**, **Ulangi Gagal**, **Pilih Rentang Baris**, **Pre-Check**, **Galeri Foto**, **Riwayat Sesi + CSV**, **Screenshot Error**, **Multi-User (Admin & Operator tanpa batas dengan masa berlaku bebas dalam hari atau Lifetime + otomatis terhapus saat habis)**, login ID/Password (`AUTH_ENABLED=true`), revokasi sesi saat logout, HTTP Security Headers, dan `ProxyFix`.
 
 ---
 
