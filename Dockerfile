@@ -33,6 +33,11 @@ ENV HOST=0.0.0.0 \
     TZ=Asia/Jakarta \
     PYTHONUNBUFFERED=1
 
+LABEL org.opencontainers.image.title="Otomasi GForm" \
+      org.opencontainers.image.description="Otomasi pengisian Google Form multi-slide & upload file dari Excel" \
+      org.opencontainers.image.source="https://github.com/vnzzgthb/otomasi-gform" \
+      icon="https://raw.githubusercontent.com/vnzzgthb/otomasi-gform/main/static/icon.svg"
+
 EXPOSE 5000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \

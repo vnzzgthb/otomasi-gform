@@ -1,6 +1,6 @@
 # Otomasi Google Form
 
-Aplikasi web modern berbasis **Flask + Playwright (Chrome CDP)** untuk mengotomatisasi pengisian Google Form multi-slide (termasuk **Upload File / Foto Google Drive Picker**) langsung dari file Excel (`.xlsx` / `.xls`), dengan tampilan **Frosted Glassmorphism** (Light & Dark Mode), **Layar Live Chrome Interaktif** (bisa diklik & disentuh dari HP, Tablet, maupun Laptop), serta siap dijalankan di **Windows**, **Linux / Armbian / macOS**, **Docker**, dan **Cloudflare Tunnel / Zero Trust**.
+Aplikasi web modern berbasis **Flask + Playwright (Chrome CDP)** untuk mengotomatisasi pengisian Google Form multi-slide (termasuk **Upload File / Foto Google Drive Picker**) langsung dari file Excel (`.xlsx` / `.xls`), dengan tampilan **Frosted Glassmorphism** (Light & Dark Mode), **Layar Live Chrome Interaktif** (klik & sentuh dari HP, Tablet, maupun Laptop), serta siap dijalankan di **Windows**, **Linux / Armbian / macOS**, **Docker**, **CasaOS**, dan **Cloudflare Tunnel / Zero Trust**.
 
 > **Privasi & Keamanan Publik:** Repositori ini **tidak menyertakan template pribadi, data Excel, foto, maupun cookie login**. Template default sengaja dikosongkan dan seluruh data sensitif otomatis diabaikan oleh `.gitignore`.
 
@@ -11,174 +11,176 @@ Aplikasi web modern berbasis **Flask + Playwright (Chrome CDP)** untuk mengotoma
 - **12 Tipe Pertanyaan Google Form:** Jawaban singkat, Paragraf, Pilihan ganda (Radio), Kotak centang (Checkbox), Drop-down, Upload File / Foto (Google Drive Picker cepat + auto-verifikasi), Tanggal, Waktu, Skala linier, Peringkat, Kisi pilihan ganda, dan Petak kotak centang.
 - **Auto-Scan Google Form:** Deteksi otomatis daftar pertanyaan, nomor slide, dan `entry.xxxx` langsung dari link Google Form lalu cocokkan otomatis dengan kolom Excel.
 - **Layar Live Chrome CDP Interaktif (Klik, Sentuh, Swipe, Keyboard):**
-  - Otomatis tampil di **Dashboard** saat eksekusi berjalan (bisa diatur di Pengaturan).
-  - Mendukung klik mouse, sentuhan (tap) di HP/Tablet, geser (swipe) untuk scroll, keyboard fisik maupun input teks cepat, dan mode **Layar Penuh**.
-  - Berjalan **100% melalui port 5000** — tidak membutuhkan port tambahan (VNC/6080) sehingga langsung kompatibel dengan **Cloudflare Tunnel**.
-- **Menu Khusus `Login Google` di Sidebar Kiri:** Lengkap dengan indikator status real-time (**`Login`** / **`Belum`**) untuk memastikan sesi akun Google sudah aktif sebelum mengisi form yang mewajibkan login/upload file.
-- **Kontrol Eksekusi Penuh:** Progress bar real-time, tombol **Jeda (Pause)**, **Berhenti (Stop)**, **Ulangi Baris Gagal**, **Pilih Rentang / Centang Baris**, **Pre-Check** validasi sebelum jalan, **Galeri Foto** batch upload, **Riwayat Sesi + Unduh CSV**, dan **Screenshot Otomatis Saat Gagal**.
-- **Keamanan & Multi-User:** Halaman login ID & Password (`AUTH_ENABLED=true`), manajemen akun **Admin / Operator**, `SECRET_KEY` acak per instalasi, cookie `HttpOnly` + `SameSite=Lax`, HTTP Security Headers, dan dukungan `ProxyFix` untuk Cloudflare Tunnel.
+  - Otomatis tampil di **Dashboard** saat eksekusi berjalan (dapat diatur di menu Pengaturan).
+  - Berjalan **100% melalui port `5000`** — tidak butuh port tambahan (VNC/6080) sehingga langsung cocok dengan **CasaOS** maupun **Cloudflare Tunnel**.
+- **Menu Khusus `Login Google` di Sidebar Kiri:** Dilengkapi indikator status real-time (**`Login`** / **`Belum`**) agar sesi Google selalu siap sebelum mengisi form.
+- **Kontrol Eksekusi & Keamanan:** Progress real-time, **Jeda**, **Berhenti**, **Ulangi Gagal**, **Pilih Rentang Baris**, **Pre-Check**, **Galeri Foto**, **Riwayat Sesi + CSV**, **Screenshot Error**, **Multi-User (Admin/Operator)**, login ID/Password (`AUTH_ENABLED=true`), revokasi sesi saat logout, HTTP Security Headers, dan `ProxyFix`.
 
 ---
 
-## 1. Instalasi 1x Klik di Windows
+## 1. Windows (Install 1x Klik, Update, & Uninstall)
 
-**Prasyarat:** Python 3.10+ (centang *"Add Python to PATH"* saat instalasi) dan Google Chrome (opsional; installer akan otomatis mengunduh Chromium jika Chrome belum ada).
+**Prasyarat:** Python 3.10+ (centang *"Add Python to PATH"* saat instalasi).
 
+### Install (1x Klik)
 ```powershell
 git clone https://github.com/vnzzgthb/otomasi-gform.git
 cd otomasi-gform
 ```
+1. Klik 2x **`install.bat`** — otomatis membuat `.venv`, menginstall semua library Python, memeriksa Google Chrome / mengunduh Playwright Chromium, dan membuat `.env` dengan `SECRET_KEY` acak.
+2. Buka `.env` lalu ubah `APP_USER` & `APP_PASS` sesuai keinginan.
+3. Klik 2x **`run.bat`** (atau **`start-cloudflare.bat`** jika ingin langsung terhubung ke Cloudflare Tunnel).
 
-1. **Install 1x Klik:** Klik 2x file **`install.bat`** (otomatis membuat `.venv`, menginstall semua library Python, memeriksa Chrome/Chromium, dan membuat file `.env` dengan `SECRET_KEY` acak).
-2. **Ubah Password Default (Disarankan):** Buka file `.env` lalu ganti `APP_USER` dan `APP_PASS`.
-3. **Jalankan Aplikasi:** Klik 2x file **`run.bat`** — Chrome CDP port `9222` dan Dashboard `http://127.0.0.1:5000` akan terbuka otomatis.
+### Update
+```powershell
+cd otomasi-gform
+git pull origin main
+install.bat
+```
+
+### Uninstall (1x Klik)
+- Klik 2x **`uninstall.bat`** (menghentikan server, menghapus `.venv` & cache, lalu menanyakan apakah data pribadi/sesi login ingin ikut dihapus). Setelah selesai, hapus folder `otomasi-gform` jika sudah tidak dipakai.
 
 ---
 
-## 2. Instalasi 1x Klik di Linux / Ubuntu / Debian / Armbian / macOS
+## 2. Linux / Ubuntu / Debian / Armbian / macOS (Install 1x Klik, Update, & Uninstall)
 
-Cocok untuk VPS Ubuntu/Debian, STB Armbian (ARM64), Raspberry Pi, maupun macOS.
-
+### Install (1x Klik)
 ```bash
 git clone https://github.com/vnzzgthb/otomasi-gform.git
 cd otomasi-gform
 chmod +x install.sh
 ./install.sh
 ```
+`./install.sh` otomatis:
+- Menginstall paket sistem (`python3-venv`, `python3-pip`, `curl`, `xvfb`, `chromium`, font) pada Linux berbasis `apt`.
+- Membuat `.venv`, menginstall `requirements.txt`, mengunduh Chromium jika perlu, dan membuat `.env` dengan `SECRET_KEY` acak.
+- Mendaftarkan auto-start **`systemd`** sesuai pengaturan di `.env` (`AUTOSTART_APP` & `AUTOSTART_CLOUDFLARE`).
 
-**Apa yang dikerjakan `./install.sh` secara otomatis?**
-- Pada Linux berbasis `apt` (Ubuntu/Debian/Armbian), otomatis menginstall dependensi sistem yang belum ada: `python3-venv`, `python3-pip`, `curl`, `xvfb` (virtual display 1280×720), `chromium`, dan font.
-- Membuat/memperbaiki virtual environment `.venv` dan menginstall seluruh `requirements.txt`.
-- Mengunduh Playwright Chromium jika browser sistem tidak ditemukan.
-- Membuat file `.env` dengan `SECRET_KEY` acak serta memberikan izin eksekusi (`chmod +x`) ke semua skrip.
-- **Auto-Start Otomatis (`systemd`):** Pada Linux (Ubuntu/Debian/Armbian), otomatis mendaftarkan & mengaktifkan service `otomasi-gform.service` agar aplikasi + Chrome CDP langsung menyala setiap kali device/STB dihidupkan atau restart.
-
-### Mengelola Auto-Start Setelah Reboot di Linux / Armbian (via `.env`)
-
-Pengaturan auto-start aplikasi dan Cloudflare Tunnel dikontrol langsung lewat file **`.env`**:
-
+### Konfigurasi Auto-Start Setelah Reboot (di `.env`)
+Edit `.env` (`nano ~/otomasi-gform/.env`), lalu jalankan ulang `./install.sh`:
 ```env
 AUTOSTART_APP=true           # true = otomatis menyala saat reboot | false = manual
-AUTOSTART_CLOUDFLARE=false   # true = Cloudflare Tunnel otomatis menyala saat reboot | false = manual
+AUTOSTART_CLOUDFLARE=false   # true = Cloudflare Tunnel otomatis saat reboot | false = manual
 CLOUDFLARE_TUNNEL_TOKEN=eyJhIjoi...   # wajib diisi jika AUTOSTART_CLOUDFLARE=true
 ```
+Cek status layanan:
+```bash
+sudo systemctl status otomasi-gform otomasi-gform-cloudflare --no-pager
+```
 
-Setiap kali Anda mengubah nilai `true`/`false` di `.env`, cukup jalankan ulang **`./install.sh`** agar perubahan langsung diterapkan ke `systemd`:
+### Update
+```bash
+cd ~/otomasi-gform
+git pull origin main
+chmod +x install.sh start.sh start-cloudflare.sh uninstall.sh docker-entrypoint.sh
+./install.sh
+```
 
-- **Cek status & log:**
-  ```bash
-  sudo systemctl status otomasi-gform otomasi-gform-cloudflare --no-pager
-  tail -n 20 ~/otomasi-gform/app.log
-  tail -n 20 ~/otomasi-gform/cloudflare.log
-  ```
-- **Restart manual:**
-  ```bash
-  sudo systemctl restart otomasi-gform
-  sudo systemctl restart otomasi-gform-cloudflare
-  ```
-- **Update dari GitHub di kemudian hari:**
-  ```bash
-  cd ~/otomasi-gform
-  git pull origin main
-  chmod +x install.sh start.sh start-cloudflare.sh docker-entrypoint.sh
-  sudo systemctl restart otomasi-gform
-  ```
-- **Menjalankan manual (tanpa systemd / di macOS):**
-  ```bash
-  ./start.sh
-  ```
+### Uninstall (1x Klik)
+```bash
+cd ~/otomasi-gform
+chmod +x uninstall.sh
+./uninstall.sh
+```
+*(Otomatis mematikan & menghapus service `systemd`, container Docker jika ada, `.venv`, dan menanyakan apakah data pribadi ingin ikut dihapus.)*
 
 ---
 
-## 3. Instalasi via Docker & Docker Compose (AMD64 & ARM64)
+## 3. Docker & CasaOS (AMD64 & ARM64)
 
-Docker sudah menyertakan **Python 3.12 + Chromium + Xvfb (1280×720) + Gunicorn** dan berjalan di **1 port saja (`5000`)**.
+Docker sudah menyertakan **Python 3.12 + Chromium + Xvfb (1280×720) + Gunicorn**, ikon aplikasi (`static/icon.svg`), dan metadata **`x-casaos`** lengkap (`port_map: 5000`, `scheme: http`, `index: /`) sehingga logo muncul dan klik aplikasi langsung membuka Dashboard tanpa pesan *"Web aplikasi tidak tersedia"*.
 
+### Cara A: Install via Docker Compose (CLI / SSH — Termasuk Armbian & CasaOS)
 ```bash
 git clone https://github.com/vnzzgthb/otomasi-gform.git
 cd otomasi-gform
 cp .env.example .env
+nano .env   # Ubah APP_USER, APP_PASS, dan SECRET_KEY
+docker compose up -d --build
 ```
+*(Dengan Cloudflare Tunnel sekaligus: `docker compose --profile cloudflare up -d --build`)*
 
-Edit `.env` (ubah `APP_USER`, `APP_PASS`, dan isi `SECRET_KEY` dengan string acak panjang), lalu jalankan:
+### Cara B: Agar Logo Muncul & Klik Aplikasi di CasaOS Langsung Terbuka (Anti "Web aplikasi tidak tersedia")
+> **Penting untuk pengguna CasaOS:** Jika Anda menjalankan `docker compose up -d` lewat SSH/terminal, CasaOS menandai container sebagai *Legacy/Unmanaged* sehingga belum tahu port Web UI-nya (muncul *"Web aplikasi tidak tersedia"*). Agar icon & klik langsung berfungsi 100% di CasaOS, pilih salah satu dari 2 cara berikut:
 
+1. **Cara Terbaik (Import Compose di CasaOS Web UI — Otomatis Ada Logo & Web UI):**
+   - Build image terlebih dahulu sekali via SSH:
+     ```bash
+     cd ~/otomasi-gform && docker compose build
+     ```
+   - Buka **CasaOS Web UI** -> klik **`+`** -> **Install a customized app** -> klik tombol **Import** (ikon panah atas di kanan atas).
+   - Tempel isi file **`docker-compose.yml`** (hapus baris `build: .` saat import di CasaOS Web UI karena image `otomasi-gform:latest` sudah selesai di-build, lalu sesuaikan volume misal `/DATA/AppData/otomasi-gform/data:/app/data`).
+   - Klik **Submit** -> Logo **Otomasi GForm** langsung muncul di dashboard CasaOS dan saat diklik langsung membuka `http://<IP-CASAOS>:5000/`!
+2. **Cara Cepat (Jika Container Sudah Jalan via CLI):**
+   - Di CasaOS Web UI, klik titik tiga (**⋮**) pada container `otomasi-gform` -> **Settings**:
+     - **Icon URL:** `https://raw.githubusercontent.com/vnzzgthb/otomasi-gform/main/static/icon.svg`
+     - **Web UI:** pilih `http`, port `5000`, path `/`
+     - Klik **Save**.
+
+### Update Docker / CasaOS
 ```bash
+cd ~/otomasi-gform
+git pull origin main
 docker compose up -d --build
 ```
 
-Buka browser ke `http://<IP-SERVER>:5000`.  
-Untuk login akun Google di Docker, cukup klik menu **`Login Google`** di sidebar kiri dashboard — sesi login tersimpan permanen di volume `./chrome_real_session`.
+### Uninstall Docker / CasaOS
+- Via CasaOS Web UI: klik titik tiga (**⋮**) pada aplikasi -> **Uninstall**.
+- Atau via CLI:
+  ```bash
+  cd ~/otomasi-gform
+  docker compose --profile cloudflare down --rmi local
+  ```
+  *(Tambahkan `rm -rf data uploads/* foto/* chrome_real_session` jika ingin menghapus seluruh data & sesi login.)*
 
 ---
 
 ## 4. Menghubungkan ke Cloudflare Tunnel & Cloudflare Zero Trust
 
-Semua fitur (Dashboard, Login Google, Live Chrome interaktif, Upload Foto) berjalan pada **1 port (`5000`)**, sehingga langsung berfungsi penuh lewat Cloudflare Tunnel tanpa membuka port router/firewall.
+Semua fitur (Dashboard, Login Google, Live Chrome interaktif, Upload Foto) berjalan pada **1 port (`5000`)**, sehingga langsung kompatibel dengan Cloudflare Tunnel tanpa membuka port router/firewall.
 
-### Opsi A: Quick Tunnel Gratis (Cepat / Tanpa Domain)
+### Quick Tunnel Gratis (Tanpa Domain)
 1. Install `cloudflared`:
-   - **Windows (PowerShell):** `winget install --id Cloudflare.cloudflared`
+   - **Windows:** `winget install --id Cloudflare.cloudflared`
    - **Linux/Armbian:**
      ```bash
      curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg | sudo tee /usr/share/keyrings/cloudflare-main.gpg >/dev/null
      echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main' | sudo tee /etc/apt/sources.list.d/cloudflared.list
      sudo apt update && sudo apt install -y cloudflared
      ```
-2. Pastikan `CLOUDFLARE_TUNNEL_TOKEN` di `.env` kosong, lalu jalankan:
-   - **Windows:** Klik 2x `start-cloudflare.bat`
-   - **Linux/macOS:** `./start-cloudflare.sh`
-3. Salin URL publik `https://xxxx.trycloudflare.com` yang muncul di terminal.
+2. Kosongkan `CLOUDFLARE_TUNNEL_TOKEN` di `.env`, lalu jalankan `start-cloudflare.bat` (Windows) atau `./start-cloudflare.sh` (Linux/macOS).
 
-### Opsi B: Domain Permanen + Cloudflare Zero Trust Access (Disarankan untuk Produksi)
-1. Buka **Cloudflare Zero Trust Dashboard** (`https://one.dash.cloudflare.com/`) -> **Networks** -> **Tunnels** -> **Create a tunnel** -> pilih **Cloudflared**.
-2. Salin **Tunnel Token** (`eyJhIjoi...`) dan tempel ke file `.env`:
+### Domain Permanen + Cloudflare Zero Trust Access (Disarankan)
+1. Buka **Cloudflare Zero Trust** (`https://one.dash.cloudflare.com/`) -> **Networks** -> **Tunnels** -> **Create a tunnel** -> **Cloudflared**.
+2. Salin **Tunnel Token** ke `.env`:
    ```env
    CLOUDFLARE_TUNNEL_TOKEN=eyJhIjoi...
+   AUTOSTART_CLOUDFLARE=true
    ```
-3. Pada tab **Public Hostname** di tunnel tersebut, tambahkan:
-   - **Subdomain / Domain:** misal `gform.domainanda.com`
-   - **Service Type:** `HTTP`
-   - **URL:**
-     - Jika menjalankan di host (Windows/Linux/Armbian): `127.0.0.1:5000`
-     - Jika menjalankan via Docker Compose (`--profile cloudflare`): `otomasi-gform:5000`
-4. **(Keamanan Tambahan Zero Trust):** Masuk ke **Access** -> **Applications** -> **Add an application** -> **Self-hosted**, masukkan domain `gform.domainanda.com`, dan buat policy **Allow** hanya untuk email tim Anda (OTP Email / Google SSO).
+3. Tambahkan **Public Hostname** (misal `gform.domainanda.com`) -> Service Type `HTTP`:
+   - Host (Windows/Linux/Armbian): `127.0.0.1:5000`
+   - Docker Compose (`--profile cloudflare`): `otomasi-gform:5000`
+4. *(Opsional tapi disarankan)* Aktifkan **Access -> Applications -> Self-hosted** untuk membatasi akses hanya ke email/tim Anda.
 5. Jalankan:
+   - **Linux/Armbian (Auto-start):** `./install.sh`
    - **Windows:** `start-cloudflare.bat`
-   - **Linux/Armbian:** `nohup ./start-cloudflare.sh > cf.log 2>&1 &`
    - **Docker:** `docker compose --profile cloudflare up -d --build`
 
 ---
 
 ## 5. Cara Penggunaan Singkat
 
-1. **Login Dashboard:** Masuk menggunakan `APP_USER` & `APP_PASS` dari `.env` (default: `admin` / `gform123` — segera ubah).
-2. **Login Akun Google (Jika Form Butuh Login / Upload File):**
-   - Klik menu **`Login Google`** di sidebar kiri.
-   - Sentuh/klik kolom email & password di layar Live Chrome, ketik di kotak input bawah lalu tekan **`Kirim + Enter`**.
-   - Setelah status di sidebar berubah menjadi **`Login`** (hijau), klik **`Selesai & Simpan`**.
-3. **Buat Template & Mapping:**
-   - Masukkan **Link Google Form** -> klik **Scan** untuk mendeteksi pertanyaan otomatis.
-   - Upload file **Excel** (`.xlsx` / `.xls`) dan upload file foto/lampiran di menu **Galeri Foto** (jika form punya field upload).
-   - Simpan sebagai **Template** agar bisa dipakai berulang kali.
-4. **Pre-Check & Eksekusi:**
-   - Klik **Pre-Check** untuk memastikan tidak ada kolom atau file foto yang hilang.
-   - Klik **Eksekusi Semua Baris** (atau centang baris tertentu -> **Eksekusi Terpilih**). Layar **Live Chrome** akan otomatis tampil di Dashboard untuk memantau proses secara langsung.
+1. **Login Dashboard:** Masuk menggunakan `APP_USER` & `APP_PASS` dari `.env` (default `admin` / `gform123` — wajib ganti sebelum dipakai publik).
+2. **Login Akun Google:** Buka menu **`Login Google`** di sidebar kiri -> klik/sentuh layar Live Chrome untuk login -> tunggu status berubah menjadi **`Login`** (hijau) -> klik **`Selesai & Simpan`**.
+3. **Buat Template & Mapping:** Tempel **Link Google Form** -> klik **Scan** -> upload **Excel** (`.xlsx`/`.xls`) & **Galeri Foto** (jika ada field upload) -> klik **Simpan**.
+4. **Pre-Check & Eksekusi:** Klik **Pre-Check** lalu **Eksekusi Semua Baris**. Pantau langsung lewat panel **Live Chrome** di Dashboard.
 
 ---
 
-## 6. Checklist Keamanan
+## 6. Checklist Keamanan & Troubleshooting
 
-- **Template Kosong:** `templates_gform.json` tidak disertakan di Git dan `DEFAULT_TEMPLATES = []`.
-- **File Sensitif Terproteksi (`.gitignore`):** `.env`, `templates_gform.json`, `users.json`, `settings.json`, `run_history.json`, `uploads/*`, `foto/*`, `chrome_real_session/`, dan `*.log` tidak pernah ter-commit ke GitHub.
-- **Wajib Dilakukan Sebelum Publik:**
-  1. Ganti `APP_PASS` di `.env` dengan password yang kuat.
-  2. Jangan pernah membagikan folder `chrome_real_session/` (berisi cookie login Google Anda).
-  3. Aktifkan **Cloudflare Zero Trust Access Policy** jika diakses dari internet publik.
-
----
-
-## 7. Troubleshooting
-
-- **Chrome CDP Offline di Linux/Armbian:** Klik ikon refresh (`↻`) di samping status `Chrome CDP :9222` di pojok kiri bawah sidebar. Pastikan `chromium` dan `xvfb` sudah terinstall (`./install.sh` menginstall keduanya otomatis).
-- **Port 5000 Sudah Dipakai:** Hentikan proses lama dengan `pkill -f "app.py"` (Linux) atau ubah `PORT=5050` di file `.env`.
-- **Upload Foto Lambat:** Pastikan ukuran file foto tidak terlalu besar (disarankan di bawah 1–2 MB agar upload ke Google Drive berlangsung 1–3 detik/foto).
+- **Template Publik Kosong:** `templates_gform.json` tidak di-commit dan `DEFAULT_TEMPLATES = []`.
+- **Privasi Terjaga:** `.env`, `templates_gform.json`, `users.json`, `settings.json`, `run_history.json`, `uploads/*`, `foto/*`, dan `chrome_real_session/` otomatis diabaikan `.gitignore`.
+- **Chrome CDP Offline:** Klik ikon refresh (`↻`) di samping status `Live Chrome :9222` di kiri bawah sidebar.
+- **Port 5000 Bentrok:** Matikan proses lama (`pkill -f "app.py"`) atau ubah `PORT` di `.env`.

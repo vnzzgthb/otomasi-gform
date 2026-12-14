@@ -1,3 +1,5 @@
+name: otomasi-gform
+
 services:
   otomasi-gform:
     build: .
@@ -5,7 +7,9 @@ services:
     container_name: otomasi-gform
     restart: unless-stopped
     ports:
-      - "${PORT:-5000}:5000"
+      - target: 5000
+        published: "5000"
+        protocol: tcp
     environment:
       - HOST=0.0.0.0
       - PORT=5000
@@ -22,11 +26,41 @@ services:
       - ./foto:/app/foto
       - ./chrome_real_session:/app/chrome_real_session
     shm_size: "1gb"
+    x-casaos:
+      envs:
+        - container: APP_USER
+          description:
+            en_us: Username login dashboard
+        - container: APP_PASS
+          description:
+            en_us: Password login dashboard
+        - container: AUTH_ENABLED
+          description:
+            en_us: Aktifkan halaman login (true/false)
+        - container: TZ
+          description:
+            en_us: Zona waktu server
+      ports:
+        - container: "5000"
+          description:
+            en_us: Web UI Dashboard & Live Chrome CDP
+      volumes:
+        - container: /app/data
+          description:
+            en_us: Template, user, pengaturan, dan riwayat sesi
+        - container: /app/uploads
+          description:
+            en_us: File Excel aktif, log CSV, dan screenshot error
+        - container: /app/foto
+          description:
+            en_us: Folder foto/lampiran upload Google Form
+        - container: /app/chrome_real_session
+          description:
+            en_us: Profil Chrome & sesi cookie login Google
 
   # Opsional: jalankan bersama Cloudflare Tunnel (Zero Trust) dengan:
   #   docker compose --profile cloudflare up -d --build
   # Pastikan CLOUDFLARE_TUNNEL_TOKEN sudah diisi di file .env
-  # Login Google & Live Chrome berjalan penuh pada port 5000 (tidak butuh port tambahan).
   cloudflared:
     image: cloudflare/cloudflared:latest
     container_name: otomasi-gform-cloudflared
@@ -35,3 +69,23 @@ services:
     command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
     depends_on:
       - otomasi-gform
+
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: otomasi-gform
+  title:
+    en_us: Otomasi GForm
+  tagline:
+    en_us: Otomasi pengisian Google Form multi-slide & upload file dari Excel
+  description:
+    en_us: Aplikasi web otomasi Google Form berbasis Flask + Playwright Chrome CDP dengan layar Live Chrome interaktif (klik & sentuh).
+  category: Utilities
+  author: vnzzgthb
+  developer: vnzzgthb
+  icon: https://raw.githubusercontent.com/vnzzgthb/otomasi-gform/main/static/icon.svg
+  scheme: http
+  hostname: ""
+  port_map: "5000"
+  index: /

@@ -116,7 +116,7 @@ if [ ! -f ".env" ] && [ -f ".env.example" ]; then
   echo "      [PENTING] Ubah APP_USER & APP_PASS di file .env sebelum dipakai publik!"
 fi
 
-chmod +x install.sh start.sh start-cloudflare.sh docker-entrypoint.sh 2>/dev/null || true
+chmod +x install.sh start.sh start-cloudflare.sh uninstall.sh docker-entrypoint.sh 2>/dev/null || true
 
 # Muat konfigurasi .env untuk mengecek AUTOSTART_APP & AUTOSTART_CLOUDFLARE
 if [ -f ".env" ]; then
