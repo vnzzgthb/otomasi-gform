@@ -3,7 +3,7 @@ import hmac
 import json
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 import requests
 from werkzeug.security import generate_password_hash, check_password_hash
 
@@ -135,17 +135,47 @@ def auto_match_excel_col(question_title: str, excel_columns: list) -> str:
 # ==========================================================================
 # MULTI-USER MANAGEMENT
 # ==========================================================================
+def _is_user_expired(user: dict, now: datetime) -> bool:
+    exp = str(user.get("expires_at") or "").strip()
+    if not exp:
+        return False
+    try:
+        return now >= datetime.strptime(exp, "%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return False
+
+
 def load_users(users_file: str) -> list:
     if not os.path.exists(users_file):
         return []
     try:
         with open(users_file, "r", encoding="utf-8") as f:
             data = json.load(f)
-            if isinstance(data, list):
-                return data
+            if not isinstance(data, list):
+                return []
     except Exception:
-        pass
-    return []
+        return []
+
+    now = datetime.now()
+    active = [u for u in data if isinstance(u, dict) and not _is_user_expired(u, now)]
+    if len(active) != len(data):
+        try:
+            save_users(users_file, active)
+        except Exception:
+            pass
+    return active
+
+
+def is_user_still_active(username: str, env_user: str, users_file: str) -> bool:
+    uname = (username or "").strip()
+    if not uname:
+        return False
+    if env_user and hmac.compare_digest(uname, env_user):
+        return True
+    for u in load_users(users_file):
+        if hmac.compare_digest(uname, str(u.get("username") or "")):
+            return True
+    return False
 
 
 def save_users(users_file: str, users: list):
@@ -172,22 +202,46 @@ def verify_user_credentials(username: str, password: str, env_user: str, env_pas
     return None
 
 
-def upsert_user(users_file: str, username: str, password: str, role: str = "operator") -> tuple[bool, str]:
+def upsert_user(
+    users_file: str,
+    username: str,
+    password: str,
+    role: str = "operator",
+    duration_days=None,
+) -> tuple[bool, str]:
     uname = (username or "").strip()
     if not uname or len(uname) < 2:
         return False, "Username minimal 2 karakter."
     if role not in ("admin", "operator"):
         role = "operator"
 
+    days = 0
+    if role == "operator" and duration_days not in (None, "", 0, "0"):
+        try:
+            days = int(duration_days)
+        except Exception:
+            return False, "Masa berlaku harus berupa angka hari (0 atau kosong untuk Lifetime)."
+        if days < 0:
+            return False, "Masa berlaku tidak boleh negatif."
+
+    expires_at = (
+        (datetime.now() + timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+        if (role == "operator" and days > 0)
+        else ""
+    )
+    dur_label = f"{days} hari (s/d {expires_at})" if expires_at else "Lifetime"
+
     users = load_users(users_file)
     for u in users:
         if u.get("username", "").lower() == uname.lower():
             u["role"] = role
+            u["duration_days"] = days
+            u["expires_at"] = expires_at
             if password:
                 u["password_hash"] = generate_password_hash(password)
             u["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             save_users(users_file, users)
-            return True, f"User '{uname}' diperbarui."
+            return True, f"User '{uname}' diperbarui ({dur_label})."
 
     if not password or len(password) < 4:
         return False, "Password minimal 4 karakter untuk user baru."
@@ -195,11 +249,13 @@ def upsert_user(users_file: str, username: str, password: str, role: str = "oper
     users.append({
         "username": uname,
         "role": role,
+        "duration_days": days,
+        "expires_at": expires_at,
         "password_hash": generate_password_hash(password),
         "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     })
     save_users(users_file, users)
-    return True, f"User '{uname}' berhasil ditambahkan."
+    return True, f"User '{uname}' berhasil ditambahkan ({dur_label})."
 
 
 def delete_user(users_file: str, username: str) -> tuple[bool, str]:

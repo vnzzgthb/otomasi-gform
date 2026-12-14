@@ -24,6 +24,7 @@ from features import (
     parse_fb_public_load_data,
     auto_match_excel_col,
     load_users,
+    is_user_still_active,
     verify_user_credentials,
     upsert_user,
     delete_user,
@@ -75,6 +76,9 @@ def _is_session_authenticated() -> bool:
         return False
     sid = session.get("sid")
     if sid and sid in REVOKED_SESSIONS:
+        session.clear()
+        return False
+    if not is_user_still_active(session.get("user", ""), APP_USER, USERS_FILE):
         session.clear()
         return False
     return True
@@ -3529,13 +3533,14 @@ def api_list_users():
     if not _is_admin():
         return jsonify({"ok": False, "error": "Hanya Admin yang dapat melihat daftar user."}), 403
     users = [
-        {"username": APP_USER, "role": "admin", "source": "env", "created_at": "Default (.env)"}
+        {"username": APP_USER, "role": "admin", "source": "env", "expires_at": "", "created_at": "Default (.env)"}
     ]
     for u in load_users(USERS_FILE):
         users.append({
             "username": u.get("username", ""),
             "role": u.get("role", "operator"),
             "source": "db",
+            "expires_at": u.get("expires_at", ""),
             "created_at": u.get("created_at", ""),
         })
     return jsonify({"ok": True, "users": users})
@@ -3549,7 +3554,13 @@ def api_save_user():
     uname = (data.get("username") or "").strip()
     if uname.lower() == APP_USER.lower():
         return jsonify({"ok": False, "error": "User default (.env) hanya dapat diubah melalui file .env."}), 400
-    ok, msg = upsert_user(USERS_FILE, uname, str(data.get("password") or ""), str(data.get("role") or "operator"))
+    ok, msg = upsert_user(
+        USERS_FILE,
+        uname,
+        str(data.get("password") or ""),
+        str(data.get("role") or "operator"),
+        duration_days=data.get("duration_days"),
+    )
     if not ok:
         return jsonify({"ok": False, "error": msg}), 400
     return jsonify({"ok": True, "message": msg})

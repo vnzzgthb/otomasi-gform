@@ -591,23 +591,27 @@
                     </div>
                     <div>
                       <label for="newUserRole">Role</label>
-                      <select class="inp" id="newUserRole">
+                      <select class="inp" id="newUserRole" onchange="onNewUserRoleChange()">
                         <option value="operator">Operator</option>
                         <option value="admin">Admin</option>
                       </select>
                     </div>
                   </div>
+                  <div class="fgroup" id="userDurationGroup">
+                    <label for="newUserDuration">Masa Berlaku Operator (Hari) — <code>0</code> / kosong = Lifetime</label>
+                    <input type="number" class="inp" id="newUserDuration" min="0" step="1" placeholder="Contoh: 1, 3, 30 (kosong = Lifetime)" />
+                  </div>
                   <button type="button" class="btn btn-primary btn-sm" onclick="saveUserUI()">
                     <i class="fas fa-user-plus"></i> Tambah / Update User
                   </button>
 
-                  <div class="tbl-wrap" style="margin:14px 0 0;max-height:240px;">
+                  <div class="tbl-wrap" style="margin:14px 0 0;max-height:260px;">
                     <table>
                       <thead>
                         <tr>
                           <th>Username</th>
                           <th>Role</th>
-                          <th>Sumber</th>
+                          <th>Masa Berlaku</th>
                           <th>Aksi</th>
                         </tr>
                       </thead>
@@ -2158,6 +2162,21 @@
       showPopup("Pengaturan berhasil disimpan.", "ok");
     }
 
+    function onNewUserRoleChange() {
+      const role = document.getElementById("newUserRole").value;
+      const grp = document.getElementById("userDurationGroup");
+      if (grp) grp.style.display = role === "operator" ? "block" : "none";
+    }
+
+    function formatUserExpiryBadge(expiresAt) {
+      if (!expiresAt) return `<span class="badge badge-ok">LIFETIME</span>`;
+      const expDate = new Date(expiresAt.replace(" ", "T"));
+      const diffMs = expDate.getTime() - Date.now();
+      const diffHours = Math.max(0, Math.ceil(diffMs / 3600000));
+      const sisa = diffHours >= 24 ? `${Math.ceil(diffHours / 24)} hari` : `${diffHours} jam`;
+      return `<span class="badge badge-skip" title="Berakhir: ${escapeHtml(expiresAt)}">Sisa ${sisa} · ${escapeHtml(expiresAt.slice(0, 10))}</span>`;
+    }
+
     async function loadUsersUI() {
       const tbody = document.getElementById("usersBody");
       try {
@@ -2169,7 +2188,7 @@
           <tr>
             <td><b>${escapeHtml(u.username)}</b></td>
             <td><span class="badge ${u.role === 'admin' ? 'badge-ok' : 'badge-wait'}">${escapeHtml(u.role.toUpperCase())}</span></td>
-            <td>${escapeHtml(u.source)}</td>
+            <td>${formatUserExpiryBadge(u.expires_at)}</td>
             <td>${u.source === 'env' ? '<span style="color:var(--muted);font-size:11px;">Utama</span>' : `<button type="button" class="btn btn-danger btn-sm" style="padding:3px 8px;font-size:11px;" onclick="deleteUserUI('${escapeHtml(u.username)}')"><i class="fas fa-trash-can"></i></button>`}</td>
           </tr>
         `).join("");
@@ -2180,15 +2199,18 @@
       const username = document.getElementById("newUserName").value.trim();
       const password = document.getElementById("newUserPass").value;
       const role = document.getElementById("newUserRole").value;
+      const durRaw = (document.getElementById("newUserDuration")?.value || "").trim();
+      const duration_days = (role === "operator" && durRaw !== "") ? parseInt(durRaw, 10) : 0;
       const res = await fetch("/api/users/save", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username, password, role })
+        body: JSON.stringify({ username, password, role, duration_days })
       });
       const data = await res.json();
       if (!res.ok || !data.ok) { showPopup(data.error || "Gagal menyimpan user.", "err"); return; }
       document.getElementById("newUserName").value = "";
       document.getElementById("newUserPass").value = "";
+      if (document.getElementById("newUserDuration")) document.getElementById("newUserDuration").value = "";
       showPopup(data.message || "User tersimpan.", "ok");
       loadUsersUI();
     }
