@@ -1689,20 +1689,32 @@ input[type="checkbox"].row-cb {
 /* Mobile / HP (<= 768px) */
 @media (max-width: 768px) {
   .topbar-left {
+    flex: 1 1 auto;
     min-width: 0;
-    gap: 10px;
+    overflow: hidden;
+    gap: 8px;
+  }
+  .topbar-crumb {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
   }
   .topbar-crumb span {
     font-size: 11px;
+    display: block;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .topbar-crumb strong {
-    font-size: 18px;
+    font-size: 17px;
+    display: block;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .hdr-actions {
-    gap: 6px;
+    gap: 5px;
     flex-wrap: nowrap;
     flex-shrink: 0;
   }
@@ -1783,13 +1795,21 @@ input[type="checkbox"].row-cb {
 
 /* HP Layar Kecil (<= 420px) */
 @media (max-width: 420px) {
+  .hdr {
+    padding: 9px 10px;
+    gap: 8px;
+  }
   .topbar-crumb strong {
-    font-size: 16.5px;
+    font-size: 15px;
+  }
+  .hdr-actions {
+    gap: 4px;
   }
   .hdr-actions .btn,
-  .theme-toggle {
-    width: 34px;
-    height: 34px;
+  .theme-toggle,
+  .sb-toggle {
+    width: 32px;
+    height: 32px;
   }
   .row-2 {
     grid-template-columns: 1fr;
