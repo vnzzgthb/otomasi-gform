@@ -3,6 +3,7 @@ import hmac
 import json
 import os
 import re
+import threading
 from datetime import datetime, timedelta
 import requests
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -133,8 +134,11 @@ def auto_match_excel_col(question_title: str, excel_columns: list) -> str:
 
 
 # ==========================================================================
-# MULTI-USER MANAGEMENT
+# MULTI-USER MANAGEMENT (THREAD-SAFE & ATOMIC WRITE)
 # ==========================================================================
+_USERS_IO_LOCK = threading.RLock()
+
+
 def _is_user_expired(user: dict, now: datetime) -> bool:
     exp = str(user.get("expires_at") or "").strip()
     if not exp:
@@ -146,24 +150,25 @@ def _is_user_expired(user: dict, now: datetime) -> bool:
 
 
 def load_users(users_file: str) -> list:
-    if not os.path.exists(users_file):
-        return []
-    try:
-        with open(users_file, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            if not isinstance(data, list):
-                return []
-    except Exception:
-        return []
-
-    now = datetime.now()
-    active = [u for u in data if isinstance(u, dict) and not _is_user_expired(u, now)]
-    if len(active) != len(data):
+    with _USERS_IO_LOCK:
+        if not os.path.exists(users_file):
+            return []
         try:
-            save_users(users_file, active)
+            with open(users_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if not isinstance(data, list):
+                    return []
         except Exception:
-            pass
-    return active
+            return []
+
+        now = datetime.now()
+        active = [u for u in data if isinstance(u, dict) and not _is_user_expired(u, now)]
+        if len(active) != len(data):
+            try:
+                save_users(users_file, active)
+            except Exception:
+                pass
+        return active
 
 
 def is_user_still_active(username: str, env_user: str, users_file: str) -> bool:
@@ -191,23 +196,31 @@ def change_user_password(users_file: str, username: str, old_password: str, new_
     uname = (username or "").strip()
     if not new_password or len(new_password) < 4:
         return False, "Password baru minimal 4 karakter."
-    users = load_users(users_file)
-    for u in users:
-        if hmac.compare_digest(uname, str(u.get("username") or "")):
-            pw_hash = str(u.get("password_hash") or "")
-            if not pw_hash or not check_password_hash(pw_hash, old_password or ""):
-                return False, "Password lama salah."
-            u["password_hash"] = generate_password_hash(new_password)
-            u["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            save_users(users_file, users)
-            return True, "Password berhasil diubah."
-    return False, "Akun tidak ditemukan atau sudah kedaluwarsa."
+    with _USERS_IO_LOCK:
+        users = load_users(users_file)
+        for u in users:
+            if hmac.compare_digest(uname, str(u.get("username") or "")):
+                pw_hash = str(u.get("password_hash") or "")
+                if not pw_hash or not check_password_hash(pw_hash, old_password or ""):
+                    return False, "Password lama salah."
+                u["password_hash"] = generate_password_hash(new_password)
+                u["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                save_users(users_file, users)
+                return True, "Password berhasil diubah."
+        return False, "Akun tidak ditemukan atau sudah kedaluwarsa."
 
 
 def save_users(users_file: str, users: list):
-    os.makedirs(os.path.dirname(users_file), exist_ok=True)
-    with open(users_file, "w", encoding="utf-8") as f:
-        json.dump(users, f, indent=2, ensure_ascii=False)
+    with _USERS_IO_LOCK:
+        parent = os.path.dirname(users_file)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        tmp_path = f"{users_file}.tmp.{os.getpid()}.{threading.get_ident()}"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(users, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, users_file)
 
 
 def verify_user_credentials(username: str, password: str, env_user: str, env_pass: str, users_file: str):
@@ -257,41 +270,43 @@ def upsert_user(
     )
     dur_label = f"{days} hari (s/d {expires_at})" if expires_at else "Lifetime"
 
-    users = load_users(users_file)
-    for u in users:
-        if u.get("username", "").lower() == uname.lower():
-            u["role"] = role
-            u["duration_days"] = days
-            u["expires_at"] = expires_at
-            if password:
-                u["password_hash"] = generate_password_hash(password)
-            u["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            save_users(users_file, users)
-            return True, f"User '{uname}' diperbarui ({dur_label})."
+    with _USERS_IO_LOCK:
+        users = load_users(users_file)
+        for u in users:
+            if u.get("username", "").lower() == uname.lower():
+                u["role"] = role
+                u["duration_days"] = days
+                u["expires_at"] = expires_at
+                if password:
+                    u["password_hash"] = generate_password_hash(password)
+                u["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                save_users(users_file, users)
+                return True, f"User '{uname}' diperbarui ({dur_label})."
 
-    if not password or len(password) < 4:
-        return False, "Password minimal 4 karakter untuk user baru."
+        if not password or len(password) < 4:
+            return False, "Password minimal 4 karakter untuk user baru."
 
-    users.append({
-        "username": uname,
-        "role": role,
-        "duration_days": days,
-        "expires_at": expires_at,
-        "password_hash": generate_password_hash(password),
-        "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-    })
-    save_users(users_file, users)
-    return True, f"User '{uname}' berhasil ditambahkan ({dur_label})."
+        users.append({
+            "username": uname,
+            "role": role,
+            "duration_days": days,
+            "expires_at": expires_at,
+            "password_hash": generate_password_hash(password),
+            "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        })
+        save_users(users_file, users)
+        return True, f"User '{uname}' berhasil ditambahkan ({dur_label})."
 
 
 def delete_user(users_file: str, username: str) -> tuple[bool, str]:
     uname = (username or "").strip()
-    users = load_users(users_file)
-    filtered = [u for u in users if u.get("username", "").lower() != uname.lower()]
-    if len(filtered) == len(users):
-        return False, "User tidak ditemukan."
-    save_users(users_file, filtered)
-    return True, f"User '{uname}' dihapus."
+    with _USERS_IO_LOCK:
+        users = load_users(users_file)
+        filtered = [u for u in users if u.get("username", "").lower() != uname.lower()]
+        if len(filtered) == len(users):
+            return False, "User tidak ditemukan."
+        save_users(users_file, filtered)
+        return True, f"User '{uname}' dihapus."
 
 
 # ==========================================================================

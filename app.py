@@ -98,7 +98,45 @@ app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=7)
 app.config["SESSION_REFRESH_EACH_REQUEST"] = False
 
+AUTH_LOCK = threading.RLock()
 REVOKED_SESSIONS = set()
+ACTIVE_OPERATOR_SID = {}  # username_lower -> sid aktif (anti account sharing: 1 operator = 1 device)
+LOGIN_FAIL_TRACKER = {}   # ip -> [timestamps]
+LOGIN_MAX_ATTEMPTS = max(3, int(os.environ.get("LOGIN_MAX_ATTEMPTS", "5") or "5"))
+LOGIN_WINDOW_SEC = max(60, int(os.environ.get("LOGIN_WINDOW_SEC", "300") or "300"))
+LIVE_IDLE_TIMEOUT_SEC = max(60, int(os.environ.get("LIVE_IDLE_TIMEOUT_SEC", "300") or "300"))
+MAX_USER_FOTO_MB = max(10, int(os.environ.get("MAX_USER_FOTO_MB", "100") or "100"))
+
+
+def _client_ip() -> str:
+    return (request.remote_addr or "unknown").strip()
+
+
+def _check_login_rate_limit(ip: str) -> int:
+    """Return sisa detik blokir jika IP melebihi batas gagal login, else 0."""
+    now = time.time()
+    with AUTH_LOCK:
+        stamps = [t for t in LOGIN_FAIL_TRACKER.get(ip, []) if (now - t) < LOGIN_WINDOW_SEC]
+        if stamps:
+            LOGIN_FAIL_TRACKER[ip] = stamps
+        else:
+            LOGIN_FAIL_TRACKER.pop(ip, None)
+        if len(stamps) >= LOGIN_MAX_ATTEMPTS:
+            return max(1, int(LOGIN_WINDOW_SEC - (now - stamps[0])))
+        return 0
+
+
+def _record_login_failure(ip: str):
+    now = time.time()
+    with AUTH_LOCK:
+        stamps = [t for t in LOGIN_FAIL_TRACKER.get(ip, []) if (now - t) < LOGIN_WINDOW_SEC]
+        stamps.append(now)
+        LOGIN_FAIL_TRACKER[ip] = stamps
+
+
+def _clear_login_failures(ip: str):
+    with AUTH_LOCK:
+        LOGIN_FAIL_TRACKER.pop(ip, None)
 
 
 def _is_session_authenticated() -> bool:
@@ -107,10 +145,18 @@ def _is_session_authenticated() -> bool:
     if session.get("authenticated") is not True:
         return False
     sid = session.get("sid")
-    if sid and sid in REVOKED_SESSIONS:
-        session.clear()
-        return False
-    if not is_user_still_active(session.get("user", ""), APP_USER, USERS_FILE):
+    uname = str(session.get("user") or "").strip()
+    role = str(session.get("role") or "")
+    with AUTH_LOCK:
+        if sid and sid in REVOKED_SESSIONS:
+            session.clear()
+            return False
+        if role == "operator" and uname:
+            active_sid = ACTIVE_OPERATOR_SID.get(uname.lower())
+            if active_sid and sid != active_sid:
+                session.clear()
+                return False
+    if not is_user_still_active(uname, APP_USER, USERS_FILE):
         session.clear()
         return False
     return True
@@ -118,11 +164,15 @@ def _is_session_authenticated() -> bool:
 
 def _clear_and_revoke_session():
     sid = session.get("sid")
-    if sid:
-        REVOKED_SESSIONS.add(sid)
-        if len(REVOKED_SESSIONS) > 2000:
-            REVOKED_SESSIONS.clear()
+    uname = str(session.get("user") or "").strip().lower()
+    with AUTH_LOCK:
+        if sid:
             REVOKED_SESSIONS.add(sid)
+            if len(REVOKED_SESSIONS) > 2000:
+                REVOKED_SESSIONS.clear()
+                REVOKED_SESSIONS.add(sid)
+            if uname and ACTIVE_OPERATOR_SID.get(uname) == sid:
+                ACTIVE_OPERATOR_SID.pop(uname, None)
     session.clear()
     session.modified = True
 
@@ -2136,19 +2186,39 @@ def api_auth_change_password():
 def api_auth_login():
     if not AUTH_ENABLED:
         return jsonify({"ok": True, "success": True, "role": "admin"})
+    ip = _client_ip()
+    wait_sec = _check_login_rate_limit(ip)
+    if wait_sec > 0:
+        return jsonify({
+            "ok": False,
+            "success": False,
+            "error": f"Terlalu banyak percobaan login gagal. Coba lagi dalam {wait_sec} detik.",
+        }), 429
+
     data = request.get_json(silent=True) or {}
     username = str(data.get("username") or "").strip()
     password = str(data.get("password") or "")
     matched = verify_user_credentials(username, password, APP_USER, APP_PASS, USERS_FILE)
     if matched:
+        _clear_login_failures(ip)
         _clear_google_session(matched["username"])
+        new_sid = secrets.token_hex(16)
+        if matched["role"] == "operator":
+            ukey = matched["username"].lower()
+            with AUTH_LOCK:
+                prev_sid = ACTIVE_OPERATOR_SID.get(ukey)
+                if prev_sid:
+                    REVOKED_SESSIONS.add(prev_sid)
+                ACTIVE_OPERATOR_SID[ukey] = new_sid
         session.clear()
         session.permanent = True
         session["authenticated"] = True
-        session["sid"] = secrets.token_hex(16)
+        session["sid"] = new_sid
         session["user"] = matched["username"]
         session["role"] = matched["role"]
         return jsonify({"ok": True, "success": True, "user": matched["username"], "role": matched["role"]})
+
+    _record_login_failure(ip)
     return jsonify({"ok": False, "success": False, "error": "ID / Username atau password salah."}), 401
 
 
@@ -2196,6 +2266,8 @@ def api_chrome_status():
 
 @app.route("/api/chrome/restart", methods=["POST"])
 def api_chrome_restart():
+    if not _is_admin():
+        return jsonify({"ok": False, "error": "Hanya Admin yang dapat me-refresh Chrome CDP server."}), 403
     if _active_running_count() > 0:
         return jsonify({
             "ok": False,
@@ -2280,9 +2352,16 @@ def _remote_login_worker(rt: dict, start_url: str = "", force_goto: bool = False
             target_u = "https://myaccount.google.com/" if rt["google_auth"].get("logged_in") else "https://accounts.google.com/"
         login_page.goto(target_u, wait_until="domcontentloaded", timeout=30000)
 
+        with rt["live_lock"]:
+            rt["live_state"]["last_client_poll"] = time.time()
         _sync_live_chrome(login_page, force=True, mode="manual", rt=rt)
 
         while not rt["live_stop"].is_set() and not rt["run_state"]["running"]:
+            # Auto-tutup BrowserContext manual jika idle > LIVE_IDLE_TIMEOUT_SEC (default 5 menit) agar RAM hemat
+            with rt["live_lock"]:
+                idle_sec = time.time() - rt["live_state"]["last_client_poll"]
+            if idle_sec > LIVE_IDLE_TIMEOUT_SEC:
+                break
             if login_page.is_closed():
                 rem = [pg for pg in ctx.pages if not pg.is_closed()]
                 if not rem:
@@ -3136,6 +3215,15 @@ def api_upload_foto():
         return jsonify({"ok": False, "error": "Pilih minimal satu file untuk diunggah."}), 400
 
     foto_dir = _get_user_workspace()["foto_dir"]
+    quota_bytes = MAX_USER_FOTO_MB * 1024 * 1024
+    is_limited = not _is_admin()
+    cur_bytes = 0
+    if is_limited and os.path.isdir(foto_dir):
+        for fn in os.listdir(foto_dir):
+            fp = os.path.join(foto_dir, fn)
+            if os.path.isfile(fp):
+                cur_bytes += os.path.getsize(fp)
+
     saved = []
     for f in uploaded:
         if not f or not f.filename:
@@ -3143,7 +3231,19 @@ def api_upload_foto():
         safe_name = os.path.basename(f.filename).strip()
         if not safe_name or safe_name.startswith("."):
             continue
-        f.save(os.path.join(foto_dir, safe_name))
+        dest = os.path.join(foto_dir, safe_name)
+        f.stream.seek(0, os.SEEK_END)
+        f_size = f.stream.tell()
+        f.stream.seek(0)
+        old_size = os.path.getsize(dest) if os.path.isfile(dest) else 0
+        if is_limited and (cur_bytes - old_size + f_size) > quota_bytes:
+            used_mb = round(cur_bytes / (1024 * 1024), 1)
+            return jsonify({
+                "ok": False,
+                "error": f"Kuota penyimpanan foto penuh ({used_mb} MB / {MAX_USER_FOTO_MB} MB). Hapus foto lama di Galeri Foto terlebih dahulu.",
+            }), 413
+        f.save(dest)
+        cur_bytes = cur_bytes - old_size + f_size
         saved.append(safe_name)
 
     return jsonify({"ok": True, "uploaded": saved, "count": len(saved)})

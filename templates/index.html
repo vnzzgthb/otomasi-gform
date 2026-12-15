@@ -2379,6 +2379,9 @@
           topInfo.textContent = `${uname} · ${expAt ? expLabel : "Lifetime"}`;
         }
 
+        const btnRefreshCdp = document.getElementById("btnRefreshCdp");
+        if (btnRefreshCdp) btnRefreshCdp.style.display = (currentUserRole === "admin") ? "inline-flex" : "none";
+
         // Atur form ubah password mandiri (aktif untuk user DB, info .env untuk admin utama)
         const envNote = document.getElementById("selfChangePassEnvNote");
         const cpForm = document.getElementById("selfChangePassForm");
