@@ -8,6 +8,7 @@ env/
 
 # Environment & Local Config
 .env
+.secret_key
 
 # Private Templates, Users, Settings, History, Customer Data, Photos & Logs (NEVER commit!)
 templates_gform.json

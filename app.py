@@ -1,6 +1,7 @@
 import csv
 import copy
 import hmac
+import io
 import json
 import os
 import queue
@@ -13,6 +14,7 @@ import threading
 import time
 import traceback
 import urllib.request
+import zipfile
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from flask import Flask, render_template, request, jsonify, send_file, session, redirect, url_for, Response
@@ -58,11 +60,39 @@ def _load_dotenv_file(env_path: str):
 
 
 _load_dotenv_file(os.path.join(BASE_DIR, ".env"))
+DATA_DIR = os.environ.get("DATA_DIR", "").strip() or BASE_DIR
+os.makedirs(DATA_DIR, exist_ok=True)
+
+
+def _load_or_create_secret_key() -> str:
+    env_key = os.environ.get("SECRET_KEY", "").strip()
+    if env_key:
+        return env_key
+    key_file = os.path.join(DATA_DIR, ".secret_key")
+    try:
+        if os.path.isfile(key_file):
+            saved = open(key_file, "r", encoding="utf-8").read().strip()
+            if len(saved) >= 32:
+                return saved
+    except Exception:
+        pass
+    new_key = secrets.token_hex(32)
+    try:
+        with open(key_file, "w", encoding="utf-8") as f:
+            f.write(new_key)
+        try:
+            os.chmod(key_file, 0o600)
+        except Exception:
+            pass
+    except Exception:
+        pass
+    return new_key
+
 
 app = Flask(__name__)
 app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
 app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024  # 50 MB max upload
-app.secret_key = os.environ.get("SECRET_KEY", "").strip() or secrets.token_hex(32)
+app.secret_key = _load_or_create_secret_key()
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=7)
@@ -3703,6 +3733,87 @@ def api_delete_user():
     if not ok:
         return jsonify({"ok": False, "error": msg}), 404
     return jsonify({"ok": True, "message": msg})
+
+
+# ==========================================================================
+# BACKUP & RESTORE (MIGRASI DATA USER, TEMPLATE, FOTO & RIWAYAT) — ADMIN ONLY
+# ==========================================================================
+_BACKUP_ROOT_FILES = ("users.json", "settings.json", "templates_gform.json", "run_history.json")
+
+
+@app.route("/api/backup/export", methods=["GET"])
+def api_backup_export():
+    if not _is_admin():
+        return jsonify({"ok": False, "error": "Hanya Admin yang dapat mengunduh backup."}), 403
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for fname in _BACKUP_ROOT_FILES:
+            fpath = os.path.join(DATA_DIR, fname)
+            if os.path.isfile(fpath):
+                zf.write(fpath, arcname=fname)
+
+        ud_root = os.path.join(DATA_DIR, "user_data")
+        if os.path.isdir(ud_root):
+            for root, _, files in os.walk(ud_root):
+                for fn in files:
+                    if fn.startswith("."):
+                        continue
+                    full = os.path.join(root, fn)
+                    rel = os.path.relpath(full, DATA_DIR).replace("\\", "/")
+                    zf.write(full, arcname=rel)
+
+    buf.seek(0)
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return send_file(
+        buf,
+        mimetype="application/zip",
+        as_attachment=True,
+        download_name=f"backup_otomasi_gform_{ts}.zip",
+    )
+
+
+@app.route("/api/backup/import", methods=["POST"])
+def api_backup_import():
+    if not _is_admin():
+        return jsonify({"ok": False, "error": "Hanya Admin yang dapat merestore backup."}), 403
+    f = request.files.get("file")
+    if not f or not f.filename or not f.filename.lower().endswith(".zip"):
+        return jsonify({"ok": False, "error": "Pilih file backup berformat .zip."}), 400
+
+    try:
+        zf = zipfile.ZipFile(f.stream)
+    except Exception as e:
+        return jsonify({"ok": False, "error": f"File ZIP rusak atau tidak valid: {e}"}), 400
+
+    restored = 0
+    base_real = os.path.realpath(DATA_DIR)
+    with zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            arc = info.filename.replace("\\", "/").lstrip("/")
+            if not arc or ".." in arc.split("/"):
+                continue
+            if not (arc in _BACKUP_ROOT_FILES or arc.startswith("user_data/")):
+                continue
+            dest = os.path.realpath(os.path.join(DATA_DIR, *arc.split("/")))
+            if not (dest == base_real or dest.startswith(base_real + os.sep)):
+                continue
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with zf.open(info, "r") as src_fp, open(dest, "wb") as dst_fp:
+                shutil.copyfileobj(src_fp, dst_fp)
+            restored += 1
+
+    if restored == 0:
+        return jsonify({"ok": False, "error": "Tidak ada file data valid di dalam ZIP backup."}), 400
+
+    return jsonify({
+        "ok": True,
+        "restored_files": restored,
+        "users_count": len(load_users(USERS_FILE)),
+        "message": f"Restore berhasil ({restored} file dipulihkan). Daftar user & data sudah diperbarui.",
+    })
 
 
 if __name__ == "__main__":

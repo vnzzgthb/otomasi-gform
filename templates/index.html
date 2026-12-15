@@ -639,9 +639,18 @@
                     <label for="newUserDuration">Masa Berlaku Operator (Hari) — <code>0</code> / kosong = Lifetime</label>
                     <input type="number" class="inp" id="newUserDuration" min="0" step="1" placeholder="Contoh: 1, 3, 30 (kosong = Lifetime)" />
                   </div>
-                  <button type="button" class="btn btn-primary btn-sm" onclick="saveUserUI()">
-                    <i class="fas fa-user-plus"></i> Tambah / Update User
-                  </button>
+                  <div class="btn-row" style="margin-top:8px;">
+                    <button type="button" class="btn btn-primary btn-sm" onclick="saveUserUI()">
+                      <i class="fas fa-user-plus"></i> Tambah / Update User
+                    </button>
+                    <a href="/api/backup/export" class="btn btn-soft btn-sm" title="Unduh backup ZIP seluruh akun user, template, foto, dan riwayat">
+                      <i class="fas fa-cloud-arrow-down"></i> Backup (.zip)
+                    </a>
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="document.getElementById('restoreBackupInput').click()" title="Pulihkan / migrasi data user dari file ZIP backup">
+                      <i class="fas fa-cloud-arrow-up"></i> Restore (.zip)
+                    </button>
+                    <input type="file" id="restoreBackupInput" accept=".zip" style="display:none" onchange="restoreBackupZip(this)" />
+                  </div>
 
                   <div class="tbl-wrap" style="margin:14px 0 0;max-height:260px;">
                     <table>
@@ -2262,6 +2271,28 @@
       });
       const data = await res.json();
       if (data.ok) { showPopup(data.message || "User dihapus.", "ok"); loadUsersUI(); }
+    }
+
+    async function restoreBackupZip(input) {
+      if (!input.files.length) return;
+      if (!confirm("Restore backup ZIP akan menimpa daftar user & data yang sama. Lanjutkan?")) {
+        input.value = "";
+        return;
+      }
+      const fd = new FormData();
+      fd.append("file", input.files[0]);
+      try {
+        const res = await fetch("/api/backup/import", { method: "POST", body: fd });
+        const data = await res.json();
+        if (!res.ok || !data.ok) { showPopup(data.error || "Restore backup gagal.", "err"); return; }
+        showPopup(data.message || "Backup berhasil dipulihkan.", "ok");
+        loadUsersUI();
+        loadTemplatesFromServer();
+      } catch (e) {
+        showPopup("Gagal mengunggah file backup ZIP.", "err");
+      } finally {
+        input.value = "";
+      }
     }
 
     async function changeMyPasswordUI() {
