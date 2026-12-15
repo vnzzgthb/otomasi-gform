@@ -1999,7 +1999,7 @@
       } finally {
         liveFrameInFlight = false;
         if (liveChromeOpen && !liveChromeMinimized) {
-          scheduleLiveChromePoll(isRunning ? 280 : 340);
+          scheduleLiveChromePoll(isRunning ? 300 : 180);
         }
       }
     }
@@ -2011,7 +2011,7 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload)
         });
-        scheduleLiveChromePoll(90);
+        scheduleLiveChromePoll(45);
       } catch (e) {}
     }
 

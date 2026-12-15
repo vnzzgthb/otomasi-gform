@@ -241,6 +241,7 @@ def _get_user_runtime(username: str = None) -> dict:
                 "run_state": {"running": False, "started_at": None},
                 "live_lock": threading.RLock(),
                 "live_stop": threading.Event(),
+                "live_wake": threading.Event(),
                 "live_queue": queue.Queue(),
                 "manual_live_running": threading.Event(),
                 "live_state": {
@@ -375,9 +376,8 @@ def _drain_live_actions(page, rt: dict = None) -> bool:
     if rt is None:
         return False
     did_action = False
-    vp_w = rt["live_state"].get("width") or 1280
-    vp_h = rt["live_state"].get("height") or 720
-    vp_checked = False
+    vp_w = rt["live_state"].get("width") or 1024
+    vp_h = rt["live_state"].get("height") or 640
     q = rt["live_queue"]
 
     for _ in range(30):
@@ -388,18 +388,6 @@ def _drain_live_actions(page, rt: dict = None) -> bool:
         try:
             if page.is_closed():
                 break
-            if not vp_checked:
-                try:
-                    vp = page.evaluate(
-                        "() => ({w: window.innerWidth || document.documentElement.clientWidth || 1280, "
-                        "h: window.innerHeight || document.documentElement.clientHeight || 720})"
-                    )
-                    if vp and vp.get("w") and vp.get("h"):
-                        vp_w = int(vp["w"])
-                        vp_h = int(vp["h"])
-                except Exception:
-                    pass
-                vp_checked = True
 
             atype = str(act.get("type") or "").strip().lower()
             if atype in ("click", "tap", "dblclick"):
@@ -484,7 +472,7 @@ def _sync_live_chrome(page=None, force: bool = False, mode: str = "exec", rt: di
     did_act = _drain_live_actions(page, rt=rt)
     if did_act:
         force = True
-        time.sleep(0.06)
+        time.sleep(0.03)
 
     now = time.time()
     with rt["live_lock"]:
@@ -498,28 +486,18 @@ def _sync_live_chrome(page=None, force: bool = False, mode: str = "exec", rt: di
         return
 
     if mode == "exec" and rt["pause_event"].is_set():
-        min_interval = 0.60
-        jpg_quality = 50
+        min_interval = 0.55
+        jpg_quality = 48
     else:
-        min_interval = 0.28
-        jpg_quality = 62
+        min_interval = 0.16
+        jpg_quality = 58
     if not force and (now - last_ts) < min_interval:
         return
 
     try:
-        vp_w, vp_h = 1024, 640
-        try:
-            vp = page.evaluate(
-                "() => ({w: window.innerWidth || document.documentElement.clientWidth || 1280, "
-                "h: window.innerHeight || document.documentElement.clientHeight || 720})"
-            )
-            if vp and vp.get("w") and vp.get("h"):
-                vp_w = int(vp["w"])
-                vp_h = int(vp["h"])
-        except Exception:
-            pass
-
-        jpg = page.screenshot(type="jpeg", quality=jpg_quality)
+        vp_w = rt["live_state"].get("width") or 1024
+        vp_h = rt["live_state"].get("height") or 640
+        jpg = page.screenshot(type="jpeg", quality=jpg_quality, animations="disabled", timeout=3000)
         cur_url = page.url or ""
         with rt["live_lock"]:
             ls = rt["live_state"]
@@ -557,7 +535,8 @@ def _check_stop_or_pause(page=None, rt: dict = None):
             raise ExecutionStoppedError("Eksekusi dihentikan saat dijeda.")
         if page is not None:
             _sync_live_chrome(page, force=False, mode="exec", rt=rt)
-        time.sleep(0.22)
+        rt["live_wake"].wait(timeout=0.18)
+        rt["live_wake"].clear()
 
 # Log file untuk traceback yang tidak tertangkap Flask (crash tanpa info)
 CRASH_LOG = os.path.join(BASE_DIR, "crash_log.txt")
@@ -1963,8 +1942,8 @@ def submit_via_playwright(
                             raw_val=raw_val,
                             file_abs_path=resolved_files.get(entry_id, ""),
                         )
-                        # Jeda setelah mengisi satu field agar DOM stabil & update layar Live Chrome
-                        time.sleep(0.18)
+                        # Jeda singkat setelah mengisi satu field agar DOM stabil & update layar Live Chrome
+                        time.sleep(0.06)
                         _sync_live_chrome(page, force=False, mode="exec")
                         field_logs.append(
                             f"Slide {current_slide} | {entry_id} [{ftype}] ({excel_col}) -> {detail_fill}"
@@ -2313,6 +2292,7 @@ def _stop_manual_live_worker(rt: dict, wait_sec: float = 2.0):
     if not rt["manual_live_running"].is_set():
         return
     rt["live_stop"].set()
+    rt["live_wake"].set()
     steps = max(1, int(wait_sec / 0.1))
     for _ in range(steps):
         if not rt["manual_live_running"].is_set():
@@ -2396,7 +2376,8 @@ def _remote_login_worker(rt: dict, start_url: str = "", force_goto: bool = False
                     break
                 with rt["live_lock"]:
                     rt["live_state"]["error"] = str(se)
-            time.sleep(0.24)
+            rt["live_wake"].wait(timeout=0.18)
+            rt["live_wake"].clear()
     except Exception as e:
         with rt["live_lock"]:
             rt["live_state"]["error"] = f"Gagal menghubungkan Live Chrome: {e}"
@@ -2548,6 +2529,7 @@ def api_google_login_action():
     if not rt["run_state"]["running"] and not rt["manual_live_running"].is_set():
         _start_manual_live_worker(rt, start_url="", force_goto=False)
     rt["live_queue"].put(data)
+    rt["live_wake"].set()
     return jsonify({"ok": True, "mode": "exec" if rt["run_state"]["running"] else "manual"})
 
 
