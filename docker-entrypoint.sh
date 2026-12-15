@@ -17,9 +17,9 @@ fi
 
 export DISPLAY=:99
 
-echo "[DOCKER] Memulai virtual display (Xvfb :99 1280x720)..."
+echo "[DOCKER] Memulai virtual display (Xvfb :99 1024x640)..."
 rm -f /tmp/.X99-lock /tmp/.X11-unix/X99 2>/dev/null || true
-Xvfb :99 -screen 0 1280x720x24 -nolisten tcp >/dev/null 2>&1 &
+Xvfb :99 -screen 0 1024x640x24 -nolisten tcp >/dev/null 2>&1 &
 sleep 1
 
 echo "[DOCKER] Memulai Chromium CDP pada port ${CDP_PORT}..."
@@ -33,7 +33,16 @@ echo "[DOCKER] Memulai Chromium CDP pada port ${CDP_PORT}..."
   --no-first-run \
   --no-default-browser-check \
   --disable-blink-features=AutomationControlled \
-  --window-size=1280,720 \
+  --disable-extensions \
+  --disable-sync \
+  --disable-translate \
+  --disable-background-networking \
+  --disable-component-update \
+  --disable-default-apps \
+  --mute-audio \
+  --no-pings \
+  --disable-features=Translate,BackForwardCache,MediaRouter \
+  --window-size=1024,640 \
   "about:blank" >/dev/null 2>&1 &
 
 echo "[DOCKER] Menunggu Chromium CDP siap..."

@@ -64,16 +64,25 @@ if [ -n "$CHROME_BIN" ]; then
     "--no-first-run"
     "--no-default-browser-check"
     "--disable-dev-shm-usage"
+    "--disable-extensions"
+    "--disable-sync"
+    "--disable-translate"
+    "--disable-background-networking"
+    "--disable-component-update"
+    "--disable-default-apps"
+    "--mute-audio"
+    "--no-pings"
+    "--disable-features=Translate,BackForwardCache,MediaRouter"
   )
 
-  # Jika berjalan di Linux Server tanpa GUI ($DISPLAY kosong), prioritaskan Xvfb 1280x720 agar bukan HeadlessChrome 800x600
+  # Jika berjalan di Linux Server tanpa GUI ($DISPLAY kosong), prioritaskan Xvfb 1024x640 yang hemat RAM/CPU
   if [ "$(uname -s)" = "Linux" ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
-    CHROME_ARGS+=("--no-sandbox" "--disable-gpu" "--disable-blink-features=AutomationControlled" "--window-size=1280,720")
+    CHROME_ARGS+=("--no-sandbox" "--disable-gpu" "--disable-blink-features=AutomationControlled" "--window-size=1024,640")
     if command -v Xvfb >/dev/null 2>&1; then
-      echo "      Mode Linux Xvfb terdeteksi -> menjalankan Chromium di virtual display :99 (1280x720)"
+      echo "      Mode Linux Xvfb terdeteksi -> menjalankan Chromium di virtual display :99 (1024x640)"
       if ! pgrep -f "Xvfb :99" >/dev/null 2>&1; then
         rm -f /tmp/.X99-lock /tmp/.X11-unix/X99 2>/dev/null || true
-        Xvfb :99 -screen 0 1280x720x24 -nolisten tcp >/dev/null 2>&1 &
+        Xvfb :99 -screen 0 1024x640x24 -nolisten tcp >/dev/null 2>&1 &
         sleep 1
       fi
       export DISPLAY=:99

@@ -32,7 +32,7 @@ echo [1/3] Menyiapkan Google Chrome CDP di port !CDP_PORT!...
 netstat -ano | findstr ":!CDP_PORT! " | findstr "LISTENING" >nul
 if errorlevel 1 (
     if defined CHROME_EXE (
-        start "" "!CHROME_EXE!" --remote-debugging-port=!CDP_PORT! --remote-allow-origins=* --user-data-dir="%~dp0chrome_real_session" --no-first-run --no-default-browser-check --window-size=1280,720 "about:blank"
+        start "" "!CHROME_EXE!" --remote-debugging-port=!CDP_PORT! --remote-allow-origins=* --user-data-dir="%~dp0chrome_real_session" --no-first-run --no-default-browser-check --disable-extensions --disable-sync --disable-translate --disable-background-networking --mute-audio --no-pings --disable-features=Translate,BackForwardCache,MediaRouter --window-size=1024,640 "about:blank"
         timeout /t 2 /nobreak >nul
     ) else (
         echo [INFO] Google Chrome default tidak ditemukan; aplikasi akan menggunakan Playwright Chromium jika tersedia.

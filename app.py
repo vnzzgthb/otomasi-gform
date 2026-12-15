@@ -251,8 +251,8 @@ def _get_user_runtime(username: str = None) -> dict:
                     "frame_bytes": b"",
                     "frame_seq": 0,
                     "frame_ts": 0.0,
-                    "width": 1280,
-                    "height": 720,
+                    "width": 1024,
+                    "height": 640,
                     "last_client_poll": 0.0,
                 },
                 "google_auth": {
@@ -274,14 +274,23 @@ def _active_running_count() -> int:
         return sum(1 for r in USER_RUNTIMES.values() if r["run_state"]["running"])
 
 
-def _create_isolated_context(browser, rt: dict):
+def _create_isolated_context(browser, rt: dict, block_heavy_media: bool = False):
     """Buat BrowserContext (incognito) terisolasi per user di dalam Chrome CDP yang sama."""
-    ctx_kwargs = {"viewport": {"width": 1280, "height": 720}}
+    ctx_kwargs = {"viewport": {"width": 1024, "height": 640}}
     with rt["live_lock"]:
         saved_state = copy.deepcopy(rt.get("storage_state"))
     if saved_state:
         ctx_kwargs["storage_state"] = saved_state
-    return browser.new_context(**ctx_kwargs)
+    ctx = browser.new_context(**ctx_kwargs)
+    if block_heavy_media:
+        try:
+            ctx.route(
+                "**/*",
+                lambda route: route.abort() if route.request.resource_type in ("media", "font") else route.continue_(),
+            )
+        except Exception:
+            pass
+    return ctx
 
 
 def _save_context_storage_state(context, rt: dict):
@@ -483,19 +492,22 @@ def _sync_live_chrome(page=None, force: bool = False, mode: str = "exec", rt: di
         last_ts = ls["frame_ts"]
         last_poll = ls["last_client_poll"]
 
-    # Tangkap frame dengan throttle ramah CPU (lebih ringan saat eksekusi berjalan)
-    recently_polled = (now - last_poll) < 12.0
+    # 0 screenshot saat tidak ada klien menonton Live Chrome (hemat ~40-50% CPU di VPS/Armbian)
+    recently_polled = (now - last_poll) < 10.0
+    if not force and not recently_polled:
+        return
+
     if mode == "exec" and rt["pause_event"].is_set():
-        min_interval = 0.55 if recently_polled else 1.5
-        jpg_quality = 55
+        min_interval = 0.60
+        jpg_quality = 50
     else:
-        min_interval = 0.28 if recently_polled else 1.1
-        jpg_quality = 65
+        min_interval = 0.28
+        jpg_quality = 62
     if not force and (now - last_ts) < min_interval:
         return
 
     try:
-        vp_w, vp_h = 1280, 720
+        vp_w, vp_h = 1024, 640
         try:
             vp = page.evaluate(
                 "() => ({w: window.innerWidth || document.documentElement.clientWidth || 1280, "
@@ -660,7 +672,16 @@ def launch_or_restart_chrome_cdp(force_restart: bool = False) -> tuple[bool, str
         "--no-default-browser-check",
         "--disable-dev-shm-usage",
         "--disable-blink-features=AutomationControlled",
-        "--window-size=1280,720",
+        "--disable-extensions",
+        "--disable-sync",
+        "--disable-translate",
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--disable-default-apps",
+        "--mute-audio",
+        "--no-pings",
+        "--disable-features=Translate,BackForwardCache,MediaRouter",
+        "--window-size=1024,640",
     ]
 
     launch_env = os.environ.copy()
@@ -681,7 +702,7 @@ def launch_or_restart_chrome_cdp(force_restart: bool = False) -> tuple[bool, str
                             except Exception:
                                 pass
                     subprocess.Popen(
-                        ["Xvfb", ":99", "-screen", "0", "1280x720x24", "-nolisten", "tcp"],
+                        ["Xvfb", ":99", "-screen", "0", "1024x640x24", "-nolisten", "tcp"],
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                         start_new_session=True,
@@ -3332,7 +3353,7 @@ def _background_run_worker(
         try:
             if is_cdp_reachable():
                 cdp_browser = pw_ctx.chromium.connect_over_cdp(CDP_URL, timeout=6000)
-                user_ctx = _create_isolated_context(cdp_browser, rt)
+                user_ctx = _create_isolated_context(cdp_browser, rt, block_heavy_media=True)
         except Exception:
             cdp_browser = None
             user_ctx = None
@@ -3400,7 +3421,7 @@ def _background_run_worker(
                 if cdp_browser is None and is_cdp_reachable():
                     try:
                         cdp_browser = pw_ctx.chromium.connect_over_cdp(CDP_URL, timeout=5000)
-                        user_ctx = _create_isolated_context(cdp_browser, rt)
+                        user_ctx = _create_isolated_context(cdp_browser, rt, block_heavy_media=True)
                     except Exception:
                         cdp_browser = None
                         user_ctx = None
