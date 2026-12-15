@@ -15,6 +15,7 @@ users.json
 settings.json
 run_history.json
 data/
+user_data/
 uploads/*
 !uploads/.gitkeep
 foto/*

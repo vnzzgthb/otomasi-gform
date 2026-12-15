@@ -25,6 +25,8 @@ from features import (
     auto_match_excel_col,
     load_users,
     is_user_still_active,
+    get_user_info,
+    change_user_password,
     verify_user_credentials,
     upsert_user,
     delete_user,
@@ -106,12 +108,12 @@ AUTH_ENABLED = os.environ.get("AUTH_ENABLED", "true").strip().lower() not in ("0
 APP_USER = os.environ.get("APP_USER", "admin").strip()
 APP_PASS = os.environ.get("APP_PASS", "gform123")
 
-# ===== ANTI-DOUBLE-RUN LOCK & LIVE JOB STATE =====
-RUN_LOCK = threading.Lock()
-JOB_LOCK = threading.RLock()
-STOP_EVENT = threading.Event()
-PAUSE_EVENT = threading.Event()
-PAUSE_EVENT.set()  # Set = berjalan, Clear = dijeda
+MAX_CONCURRENT_RUNS = max(1, int(os.environ.get("MAX_CONCURRENT_RUNS", "5") or "5"))
+
+# ===== PER-USER ISOLATED RUNTIME REGISTRY (PARALLEL MULTI-USER) =====
+RUNTIMES_LOCK = threading.RLock()
+USER_RUNTIMES = {}
+_EXEC_TLS = threading.local()
 
 
 class ExecutionStoppedError(Exception):
@@ -119,37 +121,107 @@ class ExecutionStoppedError(Exception):
     pass
 
 
-_EXEC_TLS = threading.local()
+def _new_job_state() -> dict:
+    return {
+        "running": False,
+        "paused": False,
+        "stop_requested": False,
+        "session_id": "",
+        "template_name": "",
+        "started_at": "",
+        "finished_at": "",
+        "total": 0,
+        "processed": 0,
+        "sukses": 0,
+        "gagal": 0,
+        "lewat": 0,
+        "current_row": 0,
+        "current_identitas": "",
+        "results": [],
+        "logs": [],
+        "error": "",
+    }
 
-RUN_STATE = {"running": False, "started_at": None}
-REMOTE_LOGIN_LOCK = threading.RLock()
-REMOTE_LOGIN_STOP = threading.Event()
-REMOTE_LOGIN_QUEUE = queue.Queue()
-REMOTE_LOGIN_STATE = {
-    "active": False,
-    "mode": "idle",  # "exec" | "manual" | "idle"
-    "url": "",
-    "error": "",
-    "frame_bytes": b"",
-    "frame_seq": 0,
-    "frame_ts": 0.0,
-    "width": 1280,
-    "height": 720,
-    "last_client_poll": 0.0,
-}
-GOOGLE_AUTH_STATE = {
-    "logged_in": False,
-    "checked": False,
-    "email": "",
-    "source": "none",
-    "checked_at": 0.0,
-}
+
+def _get_user_runtime(username: str = None) -> dict:
+    """Ambil/buat state eksekusi, Live Chrome, dan sesi Google terisolasi per akun."""
+    uname = (username if username is not None else _current_username()).strip() or APP_USER
+    key = uname.lower()
+    with RUNTIMES_LOCK:
+        rt = USER_RUNTIMES.get(key)
+        if rt is None:
+            pause_ev = threading.Event()
+            pause_ev.set()  # Set = berjalan, Clear = dijeda
+            rt = {
+                "username": uname,
+                "run_lock": threading.Lock(),
+                "job_lock": threading.RLock(),
+                "stop_event": threading.Event(),
+                "pause_event": pause_ev,
+                "run_state": {"running": False, "started_at": None},
+                "live_lock": threading.RLock(),
+                "live_stop": threading.Event(),
+                "live_queue": queue.Queue(),
+                "manual_live_running": threading.Event(),
+                "live_state": {
+                    "active": False,
+                    "mode": "idle",  # "exec" | "manual" | "idle"
+                    "url": "",
+                    "error": "",
+                    "frame_bytes": b"",
+                    "frame_seq": 0,
+                    "frame_ts": 0.0,
+                    "width": 1280,
+                    "height": 720,
+                    "last_client_poll": 0.0,
+                },
+                "google_auth": {
+                    "logged_in": False,
+                    "checked": False,
+                    "email": "",
+                    "source": "none",
+                    "checked_at": 0.0,
+                },
+                "storage_state": None,
+                "job_state": _new_job_state(),
+            }
+            USER_RUNTIMES[key] = rt
+        return rt
+
+
+def _active_running_count() -> int:
+    with RUNTIMES_LOCK:
+        return sum(1 for r in USER_RUNTIMES.values() if r["run_state"]["running"])
+
+
+def _create_isolated_context(browser, rt: dict):
+    """Buat BrowserContext (incognito) terisolasi per user di dalam Chrome CDP yang sama."""
+    ctx_kwargs = {"viewport": {"width": 1280, "height": 720}}
+    with rt["live_lock"]:
+        saved_state = copy.deepcopy(rt.get("storage_state"))
+    if saved_state:
+        ctx_kwargs["storage_state"] = saved_state
+    return browser.new_context(**ctx_kwargs)
+
+
+def _save_context_storage_state(context, rt: dict):
+    if context is None or rt is None:
+        return
+    try:
+        st = context.storage_state()
+        with rt["live_lock"]:
+            rt["storage_state"] = st
+    except Exception:
+        pass
+
 
 _GOOGLE_AUTH_COOKIE_NAMES = {"SID", "SAPISID", "__Secure-1PSID", "__Secure-3PSID"}
 
 
-def _update_google_auth_from_context(context, page=None) -> dict:
-    """Deteksi status login Google langsung dari cookie browser CDP (thread-safe di thread Playwright)."""
+def _update_google_auth_from_context(context, page=None, rt: dict = None) -> dict:
+    """Deteksi status login Google langsung dari BrowserContext milik user (thread-safe)."""
+    if rt is None:
+        rt = getattr(_EXEC_TLS, "rt", None) or _get_user_runtime()
     now = time.time()
     logged_in = False
     email = ""
@@ -190,80 +262,38 @@ def _update_google_auth_from_context(context, page=None) -> dict:
         except Exception:
             pass
 
-    with REMOTE_LOGIN_LOCK:
-        GOOGLE_AUTH_STATE["logged_in"] = logged_in
-        GOOGLE_AUTH_STATE["checked"] = True
-        GOOGLE_AUTH_STATE["source"] = "cdp"
-        GOOGLE_AUTH_STATE["checked_at"] = time.time()
+    _save_context_storage_state(context, rt)
+
+    with rt["live_lock"]:
+        ga = rt["google_auth"]
+        ga["logged_in"] = logged_in
+        ga["checked"] = True
+        ga["source"] = "cdp"
+        ga["checked_at"] = time.time()
         if logged_in and email:
-            GOOGLE_AUTH_STATE["email"] = email
+            ga["email"] = email
         elif not logged_in:
-            GOOGLE_AUTH_STATE["email"] = ""
-        return dict(GOOGLE_AUTH_STATE)
+            ga["email"] = ""
+        return dict(ga)
 
 
-def _check_google_auth_from_profile_db() -> dict:
-    """Cek cepat status login Google dari database cookie profil Chrome (read-only, tanpa buka tab)."""
-    candidates = [
-        os.path.join(PROFILE_FOLDER, "Default", "Network", "Cookies"),
-        os.path.join(PROFILE_FOLDER, "Default", "Cookies"),
-    ]
-    cookie_db = next((p for p in candidates if os.path.isfile(p)), "")
-    logged_in = False
-    if cookie_db:
-        conn = None
-        try:
-            uri_path = cookie_db.replace("\\", "/")
-            if not uri_path.startswith("/"):
-                uri_path = "/" + uri_path
-            conn = sqlite3.connect(f"file:{uri_path}?mode=ro&immutable=1", uri=True, timeout=1.5)
-            cur = conn.cursor()
-            cur.execute(
-                "SELECT name, expires_utc FROM cookies "
-                "WHERE host_key LIKE '%google.com' "
-                "AND name IN ('SID','SAPISID','__Secure-1PSID','__Secure-3PSID')"
-            )
-            now_chrome_us = int((time.time() + 11644473600) * 1_000_000)
-            valid_names = set()
-            for name, exp_utc in cur.fetchall():
-                try:
-                    exp_val = int(exp_utc or 0)
-                except Exception:
-                    exp_val = 0
-                if exp_val == 0 or exp_val > now_chrome_us:
-                    valid_names.add(str(name))
-            logged_in = ("SAPISID" in valid_names) or ("__Secure-1PSID" in valid_names) or (len(valid_names) >= 2)
-        except Exception:
-            logged_in = False
-        finally:
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-
-    with REMOTE_LOGIN_LOCK:
-        GOOGLE_AUTH_STATE["logged_in"] = logged_in
-        GOOGLE_AUTH_STATE["checked"] = True
-        GOOGLE_AUTH_STATE["source"] = "profile_db"
-        GOOGLE_AUTH_STATE["checked_at"] = time.time()
-        if not logged_in:
-            GOOGLE_AUTH_STATE["email"] = ""
-        return dict(GOOGLE_AUTH_STATE)
-
-
-def _drain_live_actions(page) -> bool:
+def _drain_live_actions(page, rt: dict = None) -> bool:
     """Jalankan semua aksi klik/sentuh/ketik/scroll pada page di thread pemilik Playwright."""
     if page is None:
         return False
+    if rt is None:
+        rt = getattr(_EXEC_TLS, "rt", None)
+    if rt is None:
+        return False
     did_action = False
-    vp_w = REMOTE_LOGIN_STATE.get("width") or 1280
-    vp_h = REMOTE_LOGIN_STATE.get("height") or 720
+    vp_w = rt["live_state"].get("width") or 1280
+    vp_h = rt["live_state"].get("height") or 720
     vp_checked = False
+    q = rt["live_queue"]
 
     for _ in range(30):
         try:
-            act = REMOTE_LOGIN_QUEUE.get_nowait()
+            act = q.get_nowait()
         except queue.Empty:
             break
         try:
@@ -348,11 +378,13 @@ def _drain_live_actions(page) -> bool:
     return did_action
 
 
-def _sync_live_chrome(page=None, force: bool = False, mode: str = "exec"):
-    """Sinkronkan input pengguna & tangkap frame JPEG terbaru dari page aktif (thread-safe)."""
+def _sync_live_chrome(page=None, force: bool = False, mode: str = "exec", rt: dict = None):
+    """Sinkronkan input pengguna & tangkap frame JPEG terbaru dari page milik user (thread-safe)."""
     if page is None:
         page = getattr(_EXEC_TLS, "page", None)
-    if page is None:
+    if rt is None:
+        rt = getattr(_EXEC_TLS, "rt", None)
+    if page is None or rt is None:
         return
     try:
         if page.is_closed():
@@ -360,19 +392,20 @@ def _sync_live_chrome(page=None, force: bool = False, mode: str = "exec"):
     except Exception:
         return
 
-    did_act = _drain_live_actions(page)
+    did_act = _drain_live_actions(page, rt=rt)
     if did_act:
         force = True
         time.sleep(0.06)
 
     now = time.time()
-    with REMOTE_LOGIN_LOCK:
-        last_ts = REMOTE_LOGIN_STATE["frame_ts"]
-        last_poll = REMOTE_LOGIN_STATE["last_client_poll"]
+    with rt["live_lock"]:
+        ls = rt["live_state"]
+        last_ts = ls["frame_ts"]
+        last_poll = ls["last_client_poll"]
 
-    # Tangkap frame dengan throttle ramah CPU (lebih ringan saat eksekusi berjalan di Armbian)
+    # Tangkap frame dengan throttle ramah CPU (lebih ringan saat eksekusi berjalan)
     recently_polled = (now - last_poll) < 12.0
-    if mode == "exec" and PAUSE_EVENT.is_set():
+    if mode == "exec" and rt["pause_event"].is_set():
         min_interval = 0.55 if recently_polled else 1.5
         jpg_quality = 55
     else:
@@ -396,57 +429,43 @@ def _sync_live_chrome(page=None, force: bool = False, mode: str = "exec"):
 
         jpg = page.screenshot(type="jpeg", quality=jpg_quality)
         cur_url = page.url or ""
-        with REMOTE_LOGIN_LOCK:
-            REMOTE_LOGIN_STATE["active"] = True
-            REMOTE_LOGIN_STATE["mode"] = mode
-            REMOTE_LOGIN_STATE["frame_bytes"] = jpg
-            REMOTE_LOGIN_STATE["frame_seq"] += 1
-            REMOTE_LOGIN_STATE["frame_ts"] = time.time()
-            REMOTE_LOGIN_STATE["width"] = vp_w
-            REMOTE_LOGIN_STATE["height"] = vp_h
-            REMOTE_LOGIN_STATE["url"] = cur_url
-            REMOTE_LOGIN_STATE["error"] = ""
-            need_auth_check = (time.time() - GOOGLE_AUTH_STATE["checked_at"]) >= 2.5
+        with rt["live_lock"]:
+            ls = rt["live_state"]
+            ls["active"] = True
+            ls["mode"] = mode
+            ls["frame_bytes"] = jpg
+            ls["frame_seq"] += 1
+            ls["frame_ts"] = time.time()
+            ls["width"] = vp_w
+            ls["height"] = vp_h
+            ls["url"] = cur_url
+            ls["error"] = ""
+            need_auth_check = (time.time() - rt["google_auth"]["checked_at"]) >= 2.5
 
         if need_auth_check and page.context:
-            _update_google_auth_from_context(page.context, page=page)
+            _update_google_auth_from_context(page.context, page=page, rt=rt)
     except Exception:
         pass
 
 
-def _check_stop_or_pause(page=None):
-    """Cek Stop & Pause secara instan + sinkronisasi Live Chrome (interaktif saat jalan & jeda)."""
+def _check_stop_or_pause(page=None, rt: dict = None):
+    """Cek Stop & Pause secara instan + sinkronisasi Live Chrome milik user."""
     if page is None:
         page = getattr(_EXEC_TLS, "page", None)
-    if STOP_EVENT.is_set():
+    if rt is None:
+        rt = getattr(_EXEC_TLS, "rt", None)
+    if rt is None:
+        return
+    if rt["stop_event"].is_set():
         raise ExecutionStoppedError("Eksekusi dihentikan oleh pengguna.")
     if page is not None:
-        _sync_live_chrome(page, force=False, mode="exec")
-    while not PAUSE_EVENT.is_set():
-        if STOP_EVENT.is_set():
+        _sync_live_chrome(page, force=False, mode="exec", rt=rt)
+    while not rt["pause_event"].is_set():
+        if rt["stop_event"].is_set():
             raise ExecutionStoppedError("Eksekusi dihentikan saat dijeda.")
         if page is not None:
-            _sync_live_chrome(page, force=False, mode="exec")
+            _sync_live_chrome(page, force=False, mode="exec", rt=rt)
         time.sleep(0.22)
-JOB_STATE = {
-    "running": False,
-    "paused": False,
-    "stop_requested": False,
-    "session_id": "",
-    "template_name": "",
-    "started_at": "",
-    "finished_at": "",
-    "total": 0,
-    "processed": 0,
-    "sukses": 0,
-    "gagal": 0,
-    "lewat": 0,
-    "current_row": 0,
-    "current_identitas": "",
-    "results": [],
-    "logs": [],
-    "error": "",
-}
 
 # Log file untuk traceback yang tidak tertangkap Flask (crash tanpa info)
 CRASH_LOG = os.path.join(BASE_DIR, "crash_log.txt")
@@ -660,12 +679,60 @@ def ensure_chrome_cdp_running(start_url: str = "", wait_seconds: int = 5) -> tup
     )
 
 
-def load_templates():
-    if not os.path.exists(TEMPLATE_FILE):
-        save_templates(DEFAULT_TEMPLATES)
+def _current_username() -> str:
+    if not AUTH_ENABLED:
+        return APP_USER
+    try:
+        return str(session.get("user") or "").strip()
+    except RuntimeError:
+        return APP_USER
+
+
+def _safe_user_slug(username: str) -> str:
+    slug = re.sub(r"[^a-z0-9_-]", "_", (username or "").strip().lower()).strip("_")
+    return slug or "default"
+
+
+def _get_user_workspace(username: str = None) -> dict:
+    """Ruang penyimpanan terpisah per akun (template, Excel, foto, riwayat, log, screenshot)."""
+    uname = (username if username is not None else _current_username()).strip()
+    if (not AUTH_ENABLED) or (not uname) or (uname.lower() == APP_USER.lower()):
+        return {
+            "username": uname or APP_USER,
+            "template_file": TEMPLATE_FILE,
+            "upload_dir": UPLOAD_FOLDER,
+            "foto_dir": FOTO_FOLDER,
+            "history_file": HISTORY_FILE,
+            "sessions_dir": SESSIONS_DIR,
+            "screenshots_dir": SCREENSHOTS_DIR,
+            "log_csv_file": LOG_CSV_FILE,
+        }
+    u_root = os.path.join(DATA_DIR, "user_data", _safe_user_slug(uname))
+    u_up = os.path.join(u_root, "uploads")
+    u_foto = os.path.join(u_root, "foto")
+    u_sess = os.path.join(u_up, "sessions")
+    u_ss = os.path.join(u_up, "screenshots")
+    for d in (u_root, u_up, u_foto, u_sess, u_ss):
+        os.makedirs(d, exist_ok=True)
+    return {
+        "username": uname,
+        "template_file": os.path.join(u_root, "templates_gform.json"),
+        "upload_dir": u_up,
+        "foto_dir": u_foto,
+        "history_file": os.path.join(u_root, "run_history.json"),
+        "sessions_dir": u_sess,
+        "screenshots_dir": u_ss,
+        "log_csv_file": os.path.join(u_up, "log_eksekusi.csv"),
+    }
+
+
+def load_templates(ws: dict = None):
+    tpl_file = (ws or _get_user_workspace())["template_file"]
+    if not os.path.exists(tpl_file):
+        save_templates(DEFAULT_TEMPLATES, ws=ws)
         return copy.deepcopy(DEFAULT_TEMPLATES)
     try:
-        with open(TEMPLATE_FILE, "r", encoding="utf-8") as f:
+        with open(tpl_file, "r", encoding="utf-8") as f:
             data = json.load(f)
             if isinstance(data, list):
                 return data
@@ -674,8 +741,10 @@ def load_templates():
     return copy.deepcopy(DEFAULT_TEMPLATES)
 
 
-def save_templates(templates):
-    with open(TEMPLATE_FILE, "w", encoding="utf-8") as f:
+def save_templates(templates, ws: dict = None):
+    tpl_file = (ws or _get_user_workspace())["template_file"]
+    os.makedirs(os.path.dirname(tpl_file), exist_ok=True)
+    with open(tpl_file, "w", encoding="utf-8") as f:
         json.dump(templates, f, indent=2, ensure_ascii=False)
 
 
@@ -710,21 +779,22 @@ def clean_cell_value(val) -> str:
     return s
 
 
-def resolve_file_path(raw_path: str) -> str:
+def resolve_file_path(raw_path: str, foto_dir: str = None) -> str:
     p = (raw_path or "").strip().strip('"').strip("'")
     if not p:
         return ""
     if os.path.isabs(p) and os.path.isfile(p):
         return os.path.abspath(p)
-    cand_foto = os.path.join(FOTO_FOLDER, p)
+    target_foto_dir = foto_dir or _get_user_workspace()["foto_dir"]
+    cand_foto = os.path.join(target_foto_dir, p)
     if os.path.isfile(cand_foto):
         return os.path.abspath(cand_foto)
-    # Fallback case-insensitive di folder foto/ (penting untuk Linux/Docker yang case-sensitive)
-    if os.path.isdir(FOTO_FOLDER):
+    # Fallback case-insensitive di folder foto user (penting untuk Linux/Docker yang case-sensitive)
+    if os.path.isdir(target_foto_dir):
         p_low = os.path.basename(p).lower()
-        for fname in os.listdir(FOTO_FOLDER):
+        for fname in os.listdir(target_foto_dir):
             if fname.lower() == p_low:
-                full = os.path.join(FOTO_FOLDER, fname)
+                full = os.path.join(target_foto_dir, fname)
                 if os.path.isfile(full):
                     return os.path.abspath(full)
     cand_base = os.path.join(BASE_DIR, p)
@@ -733,11 +803,13 @@ def resolve_file_path(raw_path: str) -> str:
     return ""
 
 
-def append_csv_logs(log_rows):
-    file_exists = os.path.exists(LOG_CSV_FILE)
+def append_csv_logs(log_rows, log_csv_file: str = None):
+    target_csv = log_csv_file or _get_user_workspace()["log_csv_file"]
+    os.makedirs(os.path.dirname(target_csv), exist_ok=True)
+    file_exists = os.path.exists(target_csv)
     fieldnames = ["waktu", "baris", "identitas", "mode", "status", "http_code", "detail", "payload_ringkas"]
     try:
-        with open(LOG_CSV_FILE, "a", newline="", encoding="utf-8-sig") as f:
+        with open(target_csv, "a", newline="", encoding="utf-8-sig") as f:
             writer = csv.DictWriter(f, fieldnames=fieldnames)
             if not file_exists:
                 writer.writeheader()
@@ -745,7 +817,7 @@ def append_csv_logs(log_rows):
                 writer.writerow({k: item.get(k, "") for k in fieldnames})
     except PermissionError:
         # File log sedang dibuka di Excel/terkunci -> jangan sampai crash, tulis ke file alternatif
-        fallback = LOG_CSV_FILE.replace(".csv", f"_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv")
+        fallback = target_csv.replace(".csv", f"_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv")
         fallback_exists = os.path.exists(fallback)
         try:
             with open(fallback, "a", newline="", encoding="utf-8-sig") as f:
@@ -1636,13 +1708,15 @@ def submit_via_playwright(
     cdp_browser=None,
     is_last_row: bool = False,
     screenshot_path: str = "",
+    foto_dir: str = None,
+    browser_context=None,
 ):
     resolved_files = {}
     for item in mappings:
         if item.get("field_type") == "file" and item.get("excel_col"):
             raw_f = row_map.get(item["excel_col"], "")
             if raw_f:
-                fp = resolve_file_path(raw_f)
+                fp = resolve_file_path(raw_f, foto_dir=foto_dir)
                 if not fp:
                     return False, f"File tidak ditemukan: '{raw_f}'", []
                 resolved_files[item["entry_id"]] = fp
@@ -1672,17 +1746,18 @@ def submit_via_playwright(
             browser = cdp_browser or pw.chromium.connect_over_cdp(CDP_URL, timeout=6000)
             field_logs.append("[DEBUG] Koneksi CDP berhasil")
             
-            # Validasi: Chrome dari run.bat HARUS punya context
-            if not browser.contexts:
-                field_logs.append("[ERROR] Chrome tidak memiliki context aktif")
-                return (
-                    False,
-                    "Chrome tidak memiliki context aktif. Pastikan Chrome sudah dibuka dari run.bat.",
-                    field_logs,
-                )
-            
-            context = browser.contexts[0]
-            field_logs.append(f"[DEBUG] Koneksi ke Chrome context aktif, jumlah tab: {len(context.pages)}")
+            if browser_context is not None:
+                context = browser_context
+            else:
+                if not browser.contexts:
+                    field_logs.append("[ERROR] Chrome tidak memiliki context aktif")
+                    return (
+                        False,
+                        "Chrome tidak memiliki context aktif. Pastikan Chrome sudah dibuka dari run.bat / start.sh.",
+                        field_logs,
+                    )
+                context = browser.contexts[0]
+            field_logs.append(f"[DEBUG] Koneksi ke Chrome context terisolasi, jumlah tab: {len(context.pages)}")
             
             # Cari atau buat tab khusus untuk form (JANGAN pakai tab Flask localhost:5000)
             existing_pages = context.pages
@@ -1962,72 +2037,31 @@ def login_page():
     return resp
 
 
-def _clear_google_session() -> bool:
-    """Hapus semua cookie sesi Google dari Chrome CDP agar sesi tidak tersimpan antar pengguna."""
-    if RUN_STATE["running"]:
+def _clear_google_session(username: str = None) -> bool:
+    """Hapus sesi Google milik user tertentu (RAM storage_state & Live Chrome) tanpa mengganggu user lain."""
+    rt = _get_user_runtime(username)
+    if rt["run_state"]["running"]:
         return False
 
-    _stop_manual_live_worker(wait_sec=1.5)
-    cleared = False
-
-    if is_cdp_reachable():
-        pw_tmp = None
-        try:
-            pw_tmp = sync_playwright().start()
-            br = pw_tmp.chromium.connect_over_cdp(CDP_URL, timeout=3000)
-            for ctx in br.contexts:
-                try:
-                    ctx.clear_cookies()
-                    cleared = True
-                except Exception:
-                    pass
-                pages = [pg for pg in ctx.pages if not pg.is_closed()]
-                for idx, pg in enumerate(pages):
-                    try:
-                        if idx < len(pages) - 1:
-                            pg.close()
-                        else:
-                            pg.goto("about:blank", wait_until="domcontentloaded", timeout=5000)
-                    except Exception:
-                        pass
-        except Exception:
-            pass
-        finally:
-            if pw_tmp is not None:
-                try:
-                    pw_tmp.stop()
-                except Exception:
-                    pass
-    else:
-        for rel in (
-            os.path.join("Default", "Network", "Cookies"),
-            os.path.join("Default", "Network", "Cookies-journal"),
-            os.path.join("Default", "Cookies"),
-            os.path.join("Default", "Cookies-journal"),
-        ):
-            fpath = os.path.join(PROFILE_FOLDER, rel)
-            if os.path.isfile(fpath):
-                try:
-                    os.remove(fpath)
-                    cleared = True
-                except Exception:
-                    pass
-
-    with REMOTE_LOGIN_LOCK:
-        GOOGLE_AUTH_STATE["logged_in"] = False
-        GOOGLE_AUTH_STATE["checked"] = True
-        GOOGLE_AUTH_STATE["email"] = ""
-        GOOGLE_AUTH_STATE["source"] = "cleared"
-        GOOGLE_AUTH_STATE["checked_at"] = time.time()
-        REMOTE_LOGIN_STATE["frame_bytes"] = b""
-        REMOTE_LOGIN_STATE["url"] = ""
-    return cleared
+    _stop_manual_live_worker(rt, wait_sec=1.5)
+    with rt["live_lock"]:
+        rt["storage_state"] = None
+        ga = rt["google_auth"]
+        ga["logged_in"] = False
+        ga["checked"] = True
+        ga["email"] = ""
+        ga["source"] = "cleared"
+        ga["checked_at"] = time.time()
+        rt["live_state"]["frame_bytes"] = b""
+        rt["live_state"]["url"] = ""
+    return True
 
 
 @app.route("/logout", methods=["GET", "POST"])
 def logout_page():
+    uname = _current_username()
     _clear_and_revoke_session()
-    _clear_google_session()
+    _clear_google_session(uname)
     resp = redirect(url_for("login_page"))
     resp.delete_cookie(app.config.get("SESSION_COOKIE_NAME", "session"), path="/")
     resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
@@ -2037,13 +2071,35 @@ def logout_page():
 @app.route("/api/auth/status", methods=["GET"])
 def api_auth_status():
     authed = _is_session_authenticated()
+    uinfo = get_user_info(session.get("user", ""), APP_USER, USERS_FILE) if (AUTH_ENABLED and authed) else None
     return jsonify({
         "ok": True,
         "enabled": AUTH_ENABLED,
         "authenticated": authed,
-        "user": session.get("user", "") if authed else "",
-        "role": session.get("role", "admin") if authed else "",
+        "user": (uinfo["username"] if uinfo else (APP_USER if not AUTH_ENABLED else "")),
+        "role": (uinfo["role"] if uinfo else ("admin" if not AUTH_ENABLED else "")),
+        "source": (uinfo["source"] if uinfo else ("env" if not AUTH_ENABLED else "")),
+        "expires_at": (uinfo["expires_at"] if uinfo else ""),
     })
+
+
+@app.route("/api/auth/change-password", methods=["POST"])
+def api_auth_change_password():
+    if not AUTH_ENABLED or not _is_session_authenticated():
+        return jsonify({"ok": False, "error": "Anda belum login."}), 401
+    uname = str(session.get("user") or "").strip()
+    if uname.lower() == APP_USER.lower():
+        return jsonify({"ok": False, "error": "Password Admin utama (.env) diubah melalui file .env di server."}), 400
+    data = request.get_json(silent=True) or {}
+    old_pw = str(data.get("old_password") or "")
+    new_pw = str(data.get("new_password") or "")
+    confirm_pw = str(data.get("confirm_password") or "")
+    if new_pw != confirm_pw:
+        return jsonify({"ok": False, "error": "Konfirmasi password baru tidak cocok."}), 400
+    ok, msg = change_user_password(USERS_FILE, uname, old_pw, new_pw)
+    if not ok:
+        return jsonify({"ok": False, "error": msg}), 400
+    return jsonify({"ok": True, "message": msg})
 
 
 @app.route("/api/auth/login", methods=["POST"])
@@ -2055,7 +2111,7 @@ def api_auth_login():
     password = str(data.get("password") or "")
     matched = verify_user_credentials(username, password, APP_USER, APP_PASS, USERS_FILE)
     if matched:
-        _clear_google_session()
+        _clear_google_session(matched["username"])
         session.clear()
         session.permanent = True
         session["authenticated"] = True
@@ -2068,8 +2124,9 @@ def api_auth_login():
 
 @app.route("/api/auth/logout", methods=["POST"])
 def api_auth_logout():
+    uname = _current_username()
     _clear_and_revoke_session()
-    _clear_google_session()
+    _clear_google_session(uname)
     resp = jsonify({"ok": True, "success": True})
     resp.delete_cookie(app.config.get("SESSION_COOKIE_NAME", "session"), path="/")
     resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
@@ -2095,21 +2152,24 @@ def api_health():
 
 @app.route("/api/chrome-status", methods=["GET"])
 def api_chrome_status():
+    rt = _get_user_runtime()
     return jsonify({
         "ok": True,
         "cdp_active": is_cdp_reachable(),
         "cdp_port": CDP_PORT,
-        "running": RUN_STATE["running"],
+        "running": rt["run_state"]["running"],
+        "active_runs_total": _active_running_count(),
+        "max_concurrent_runs": MAX_CONCURRENT_RUNS,
         "chrome_found": bool(find_chrome_exe()),
     })
 
 
 @app.route("/api/chrome/restart", methods=["POST"])
 def api_chrome_restart():
-    if RUN_STATE["running"]:
+    if _active_running_count() > 0:
         return jsonify({
             "ok": False,
-            "error": "Tidak bisa me-refresh Chrome CDP saat eksekusi sedang berjalan.",
+            "error": "Tidak bisa me-refresh Chrome CDP saat ada eksekusi yang sedang berjalan.",
         }), 409
     data = request.get_json(silent=True) or {}
     force_restart = bool(data.get("force", True))
@@ -2125,123 +2185,99 @@ def api_chrome_restart():
     }), status_code
 
 
-_MANUAL_LIVE_RUNNING = threading.Event()
-
-
-def _stop_manual_live_worker(wait_sec: float = 2.0):
-    """Hentikan worker manual Live Chrome dengan aman sebelum worker eksekusi mengambil alih CDP."""
-    if not _MANUAL_LIVE_RUNNING.is_set():
+def _stop_manual_live_worker(rt: dict, wait_sec: float = 2.0):
+    """Hentikan worker manual Live Chrome milik user tertentu sebelum worker eksekusi berjalan."""
+    if not rt["manual_live_running"].is_set():
         return
-    REMOTE_LOGIN_STOP.set()
+    rt["live_stop"].set()
     steps = max(1, int(wait_sec / 0.1))
     for _ in range(steps):
-        if not _MANUAL_LIVE_RUNNING.is_set():
+        if not rt["manual_live_running"].is_set():
             break
         time.sleep(0.1)
 
 
-def _start_manual_live_worker(start_url: str = "", force_goto: bool = False):
-    """Mulai worker Live Chrome mode manual/idle jika belum aktif dan tidak sedang eksekusi."""
-    if RUN_STATE["running"]:
+def _start_manual_live_worker(rt: dict, start_url: str = "", force_goto: bool = False):
+    """Mulai worker Live Chrome terisolasi milik user ini jika belum aktif dan tidak sedang eksekusi."""
+    if rt["run_state"]["running"]:
         return True, "Terhubung ke layar Live Chrome eksekusi yang sedang berjalan."
-    with REMOTE_LOGIN_LOCK:
-        if _MANUAL_LIVE_RUNNING.is_set():
+    with rt["live_lock"]:
+        if rt["manual_live_running"].is_set():
             if force_goto and start_url and re.match(r"^https?://", start_url, re.I):
-                REMOTE_LOGIN_QUEUE.put({"type": "goto", "url": start_url})
+                rt["live_queue"].put({"type": "goto", "url": start_url})
             return True, "Layar Live Chrome sudah aktif."
-        REMOTE_LOGIN_STOP.clear()
-        _MANUAL_LIVE_RUNNING.set()
-        REMOTE_LOGIN_STATE["active"] = True
-        REMOTE_LOGIN_STATE["mode"] = "manual"
-        REMOTE_LOGIN_STATE["error"] = ""
+        rt["live_stop"].clear()
+        rt["manual_live_running"].set()
+        rt["live_state"]["active"] = True
+        rt["live_state"]["mode"] = "manual"
+        rt["live_state"]["error"] = ""
         if start_url:
-            REMOTE_LOGIN_STATE["url"] = start_url
+            rt["live_state"]["url"] = start_url
 
     t = threading.Thread(
         target=_remote_login_worker,
-        args=(start_url, force_goto),
+        args=(rt, start_url, force_goto),
         daemon=True,
     )
     t.start()
     return True, "Layar Live Chrome aktif di dashboard."
 
 
-def _remote_login_worker(start_url: str = "", force_goto: bool = False):
+def _remote_login_worker(rt: dict, start_url: str = "", force_goto: bool = False):
     pw_ctx = None
+    ctx = None
     login_page = None
-    created_new_tab = False
+    _EXEC_TLS.rt = rt
     try:
         cdp_ok, _ = ensure_chrome_cdp_running(wait_seconds=3)
         if not cdp_ok:
             ok_l, msg_l, _ = launch_or_restart_chrome_cdp(force_restart=False)
             if not ok_l:
-                with REMOTE_LOGIN_LOCK:
-                    REMOTE_LOGIN_STATE["error"] = msg_l
-                    REMOTE_LOGIN_STATE["active"] = False
-                    REMOTE_LOGIN_STATE["mode"] = "idle"
+                with rt["live_lock"]:
+                    rt["live_state"]["error"] = msg_l
+                    rt["live_state"]["active"] = False
+                    rt["live_state"]["mode"] = "idle"
                 return
 
         pw_ctx = sync_playwright().start()
         browser = pw_ctx.chromium.connect_over_cdp(CDP_URL, timeout=8000)
-        if not browser.contexts:
-            with REMOTE_LOGIN_LOCK:
-                REMOTE_LOGIN_STATE["error"] = "Chrome CDP tidak memiliki context aktif."
-                REMOTE_LOGIN_STATE["active"] = False
-                REMOTE_LOGIN_STATE["mode"] = "idle"
-            return
+        ctx = _create_isolated_context(browser, rt)
+        login_page = ctx.new_page()
+        _EXEC_TLS.page = login_page
 
-        ctx = browser.contexts[0]
-        # Gunakan tab terakhir yang sudah terbuka agar hemat RAM & tidak menutup Chrome saat selesai
-        valid_pages = [
-            pg for pg in ctx.pages
-            if not pg.is_closed() and not (pg.url or "").startswith("devtools://")
-        ]
-        if valid_pages and not force_goto:
-            login_page = valid_pages[-1]
-        elif valid_pages and force_goto and (valid_pages[-1].url in ("", "about:blank") or "accounts.google.com" in (valid_pages[-1].url or "") or "myaccount.google.com" in (valid_pages[-1].url or "")):
-            login_page = valid_pages[-1]
-        else:
-            login_page = ctx.new_page()
-            created_new_tab = True
-
-        try:
-            login_page.bring_to_front()
-        except Exception:
-            pass
-
-        cur_u = (login_page.url or "").strip()
         target_u = (start_url or "").strip()
-        if target_u and re.match(r"^https?://", target_u, re.I):
-            if force_goto or cur_u in ("", "about:blank"):
-                login_page.goto(target_u, wait_until="domcontentloaded", timeout=30000)
-        elif cur_u in ("", "about:blank"):
-            login_page.goto("https://accounts.google.com/", wait_until="domcontentloaded", timeout=30000)
+        if not (target_u and re.match(r"^https?://", target_u, re.I)):
+            target_u = "https://myaccount.google.com/" if rt["google_auth"].get("logged_in") else "https://accounts.google.com/"
+        login_page.goto(target_u, wait_until="domcontentloaded", timeout=30000)
 
-        _sync_live_chrome(login_page, force=True, mode="manual")
+        _sync_live_chrome(login_page, force=True, mode="manual", rt=rt)
 
-        while not REMOTE_LOGIN_STOP.is_set() and not RUN_STATE["running"]:
+        while not rt["live_stop"].is_set() and not rt["run_state"]["running"]:
             if login_page.is_closed():
-                # Jika tab ditutup dari dalam halaman, pindah ke tab lain yang masih hidup
                 rem = [pg for pg in ctx.pages if not pg.is_closed()]
                 if not rem:
                     break
                 login_page = rem[-1]
+                _EXEC_TLS.page = login_page
             try:
-                _sync_live_chrome(login_page, force=False, mode="manual")
+                _sync_live_chrome(login_page, force=False, mode="manual", rt=rt)
             except Exception as se:
                 if login_page.is_closed():
                     break
-                with REMOTE_LOGIN_LOCK:
-                    REMOTE_LOGIN_STATE["error"] = str(se)
+                with rt["live_lock"]:
+                    rt["live_state"]["error"] = str(se)
             time.sleep(0.24)
     except Exception as e:
-        with REMOTE_LOGIN_LOCK:
-            REMOTE_LOGIN_STATE["error"] = f"Gagal menghubungkan Live Chrome: {e}"
+        with rt["live_lock"]:
+            rt["live_state"]["error"] = f"Gagal menghubungkan Live Chrome: {e}"
     finally:
-        if created_new_tab and login_page and not login_page.is_closed():
+        if ctx is not None:
             try:
-                if len(login_page.context.pages) > 1:
-                    login_page.close()
+                _update_google_auth_from_context(ctx, page=login_page if (login_page and not login_page.is_closed()) else None, rt=rt)
+            except Exception:
+                pass
+            try:
+                ctx.close()
             except Exception:
                 pass
         if pw_ctx is not None:
@@ -2249,108 +2285,102 @@ def _remote_login_worker(start_url: str = "", force_goto: bool = False):
                 pw_ctx.stop()
             except Exception:
                 pass
-        _MANUAL_LIVE_RUNNING.clear()
-        with REMOTE_LOGIN_LOCK:
-            if not RUN_STATE["running"]:
-                REMOTE_LOGIN_STATE["active"] = False
-                REMOTE_LOGIN_STATE["mode"] = "idle"
+        _EXEC_TLS.page = None
+        _EXEC_TLS.rt = None
+        rt["manual_live_running"].clear()
+        with rt["live_lock"]:
+            if not rt["run_state"]["running"]:
+                rt["live_state"]["active"] = False
+                rt["live_state"]["mode"] = "idle"
 
 
 @app.route("/api/google-auth/status", methods=["GET"])
 def api_google_auth_status():
-    force = str(request.args.get("force", "")).strip().lower() in ("1", "true", "yes")
-    now = time.time()
-    with REMOTE_LOGIN_LOCK:
-        cached = dict(GOOGLE_AUTH_STATE)
-
-    if not force and cached["checked"] and (now - cached["checked_at"]) < 6.0:
-        return jsonify({"ok": True, "cdp_active": is_cdp_reachable(), **cached})
-
-    # Jika tidak sedang ada worker Playwright aktif & user meminta cek paksa via CDP
-    if force and not RUN_STATE["running"] and not _MANUAL_LIVE_RUNNING.is_set() and is_cdp_reachable():
-        pw_tmp = None
-        try:
-            pw_tmp = sync_playwright().start()
-            br = pw_tmp.chromium.connect_over_cdp(CDP_URL, timeout=4000)
-            if br.contexts:
-                pg = br.contexts[0].pages[-1] if br.contexts[0].pages else None
-                res = _update_google_auth_from_context(br.contexts[0], page=pg)
-                return jsonify({"ok": True, "cdp_active": True, **res})
-        except Exception:
-            pass
-        finally:
-            if pw_tmp is not None:
-                try:
-                    pw_tmp.stop()
-                except Exception:
-                    pass
-
-    # Fallback instan & aman: baca DB cookie profil Chrome (atau pakai hasil live worker terbaru)
-    if RUN_STATE["running"] or _MANUAL_LIVE_RUNNING.is_set():
-        with REMOTE_LOGIN_LOCK:
-            if GOOGLE_AUTH_STATE["checked"]:
-                return jsonify({"ok": True, "cdp_active": is_cdp_reachable(), **GOOGLE_AUTH_STATE})
-
-    res = _check_google_auth_from_profile_db()
-    return jsonify({"ok": True, "cdp_active": is_cdp_reachable(), **res})
+    rt = _get_user_runtime()
+    with rt["live_lock"]:
+        ga = dict(rt["google_auth"])
+        if not ga["checked"]:
+            # Cek cepat dari storage_state RAM milik user ini
+            st = rt.get("storage_state") or {}
+            cookies = st.get("cookies") if isinstance(st, dict) else []
+            now = time.time()
+            valid = {
+                str(c.get("name") or "")
+                for c in (cookies or [])
+                if str(c.get("name") or "") in _GOOGLE_AUTH_COOKIE_NAMES
+                and str(c.get("value") or "")
+                and (float(c.get("expires") or -1) <= 0 or float(c.get("expires") or -1) > now)
+            }
+            ga["logged_in"] = ("SAPISID" in valid) or ("__Secure-1PSID" in valid) or (len(valid) >= 2)
+            ga["checked"] = True
+            ga["source"] = "session_ram"
+            ga["checked_at"] = now
+            rt["google_auth"].update(ga)
+    return jsonify({"ok": True, "cdp_active": is_cdp_reachable(), **ga})
 
 
 @app.route("/api/live-chrome/status", methods=["GET"])
 @app.route("/api/google-login/status", methods=["GET"])
 def api_google_login_status():
-    with REMOTE_LOGIN_LOCK:
-        is_act = bool(REMOTE_LOGIN_STATE["active"] or RUN_STATE["running"])
-        mode = "exec" if RUN_STATE["running"] else REMOTE_LOGIN_STATE.get("mode", "idle")
+    rt = _get_user_runtime()
+    with rt["live_lock"]:
+        ls = rt["live_state"]
+        ga = rt["google_auth"]
+        is_act = bool(ls["active"] or rt["run_state"]["running"])
+        mode = "exec" if rt["run_state"]["running"] else ls.get("mode", "idle")
         return jsonify({
             "ok": True,
             "active": is_act,
-            "running": bool(RUN_STATE["running"]),
-            "paused": bool(JOB_STATE.get("paused")),
+            "running": bool(rt["run_state"]["running"]),
+            "paused": bool(rt["job_state"].get("paused")),
             "mode": mode,
-            "url": REMOTE_LOGIN_STATE["url"],
-            "error": REMOTE_LOGIN_STATE["error"],
-            "width": REMOTE_LOGIN_STATE["width"],
-            "height": REMOTE_LOGIN_STATE["height"],
-            "frame_seq": REMOTE_LOGIN_STATE["frame_seq"],
-            "has_frame": bool(REMOTE_LOGIN_STATE["frame_bytes"]),
-            "google_logged_in": bool(GOOGLE_AUTH_STATE["logged_in"]),
-            "google_email": GOOGLE_AUTH_STATE["email"],
+            "url": ls["url"],
+            "error": ls["error"],
+            "width": ls["width"],
+            "height": ls["height"],
+            "frame_seq": ls["frame_seq"],
+            "has_frame": bool(ls["frame_bytes"]),
+            "google_logged_in": bool(ga["logged_in"]),
+            "google_email": ga["email"],
         })
 
 
 @app.route("/api/live-chrome/start", methods=["POST"])
 @app.route("/api/google-login/start", methods=["POST"])
 def api_google_login_start():
+    rt = _get_user_runtime()
     data = request.get_json(silent=True) or {}
     start_url = (data.get("url") or "").strip()
     force_goto = bool(data.get("force_goto", bool(start_url)))
 
-    if RUN_STATE["running"]:
-        if force_goto and start_url and JOB_STATE.get("paused"):
-            REMOTE_LOGIN_QUEUE.put({"type": "goto", "url": start_url})
+    if rt["run_state"]["running"]:
+        if force_goto and start_url and rt["job_state"].get("paused"):
+            rt["live_queue"].put({"type": "goto", "url": start_url})
         return jsonify({
             "ok": True,
             "active": True,
             "mode": "exec",
-            "message": "Layar Live Chrome terhubung langsung ke proses eksekusi.",
+            "message": "Layar Live Chrome terhubung langsung ke proses eksekusi Anda.",
         })
 
-    ok, msg = _start_manual_live_worker(start_url=start_url, force_goto=force_goto)
+    ok, msg = _start_manual_live_worker(rt, start_url=start_url, force_goto=force_goto)
     return jsonify({"ok": ok, "active": ok, "mode": "manual", "message": msg})
 
 
 @app.route("/api/live-chrome/frame", methods=["GET"])
 @app.route("/api/google-login/frame", methods=["GET"])
 def api_google_login_frame():
+    rt = _get_user_runtime()
     since_seq = int(request.args.get("since_seq", "0") or 0)
-    with REMOTE_LOGIN_LOCK:
-        REMOTE_LOGIN_STATE["last_client_poll"] = time.time()
-        jpg = REMOTE_LOGIN_STATE["frame_bytes"]
-        cur_url = REMOTE_LOGIN_STATE["url"]
-        seq = REMOTE_LOGIN_STATE["frame_seq"]
-        vp_w = REMOTE_LOGIN_STATE["width"]
-        vp_h = REMOTE_LOGIN_STATE["height"]
-        mode = "exec" if RUN_STATE["running"] else REMOTE_LOGIN_STATE.get("mode", "idle")
+    with rt["live_lock"]:
+        ls = rt["live_state"]
+        ls["last_client_poll"] = time.time()
+        jpg = ls["frame_bytes"]
+        cur_url = ls["url"]
+        seq = ls["frame_seq"]
+        vp_w = ls["width"]
+        vp_h = ls["height"]
+        mode = "exec" if rt["run_state"]["running"] else ls.get("mode", "idle")
     if not jpg:
         return ("", 204)
     if since_seq > 0 and seq == since_seq:
@@ -2383,18 +2413,19 @@ def api_google_login_frame():
 @app.route("/api/live-chrome/action", methods=["POST"])
 @app.route("/api/google-login/action", methods=["POST"])
 def api_google_login_action():
+    rt = _get_user_runtime()
     data = request.get_json(silent=True) or {}
-    if not RUN_STATE["running"] and not _MANUAL_LIVE_RUNNING.is_set():
-        # Otomatis bangunkan sesi Live Chrome manual jika pengguna klik/sentuh layar saat idle
-        _start_manual_live_worker(start_url="", force_goto=False)
-    REMOTE_LOGIN_QUEUE.put(data)
-    return jsonify({"ok": True, "mode": "exec" if RUN_STATE["running"] else "manual"})
+    if not rt["run_state"]["running"] and not rt["manual_live_running"].is_set():
+        _start_manual_live_worker(rt, start_url="", force_goto=False)
+    rt["live_queue"].put(data)
+    return jsonify({"ok": True, "mode": "exec" if rt["run_state"]["running"] else "manual"})
 
 
 @app.route("/api/live-chrome/stop", methods=["POST"])
 @app.route("/api/google-login/stop", methods=["POST"])
 def api_google_login_stop():
-    if RUN_STATE["running"]:
+    rt = _get_user_runtime()
+    if rt["run_state"]["running"]:
         return jsonify({
             "ok": True,
             "active": True,
@@ -2402,13 +2433,13 @@ def api_google_login_stop():
             "cdp_active": is_cdp_reachable(),
             "message": "Eksekusi masih berjalan; panel Live Chrome dapat disembunyikan tanpa memutus eksekusi.",
         })
-    _stop_manual_live_worker(wait_sec=2.0)
+    _stop_manual_live_worker(rt, wait_sec=2.0)
     return jsonify({
         "ok": True,
         "active": False,
         "mode": "idle",
         "cdp_active": is_cdp_reachable(),
-        "message": "Sesi Live Chrome selesai. Cookie login Google tersimpan dan Chrome CDP tetap siap.",
+        "message": "Sesi Live Chrome selesai. Sesi Google Anda siap digunakan untuk eksekusi.",
     })
 
 
@@ -2505,9 +2536,10 @@ def api_delete_template():
 
 @app.route("/download-log")
 def download_log():
-    if not os.path.exists(LOG_CSV_FILE):
+    log_csv = _get_user_workspace()["log_csv_file"]
+    if not os.path.exists(log_csv):
         return "Belum ada file log tersimpan.", 404
-    return send_file(LOG_CSV_FILE, as_attachment=True, download_name="log_eksekusi_gform.csv")
+    return send_file(log_csv, as_attachment=True, download_name="log_eksekusi_gform.csv")
 
 
 @app.route("/preview-excel", methods=["POST"])
@@ -2520,7 +2552,8 @@ def preview_excel():
     if ext not in [".xlsx", ".xls"]:
         return jsonify({"ok": False, "error": "Format file harus .xlsx atau .xls"}), 400
 
-    save_path = os.path.join(app.config["UPLOAD_FOLDER"], "data_nasabah_aktif.xlsx")
+    ws = _get_user_workspace()
+    save_path = os.path.join(ws["upload_dir"], "data_nasabah_aktif.xlsx")
     file.save(save_path)
 
     try:
@@ -2543,29 +2576,23 @@ def preview_excel():
 
 @app.route("/run-all", methods=["POST"])
 def run_all():
-    # ===== GUARD: tolak jika sudah ada eksekusi berjalan (anti double-run) =====
-    if RUN_STATE["running"]:
+    rt = _get_user_runtime()
+    if rt["run_state"]["running"] or not rt["run_lock"].acquire(blocking=False):
         return jsonify({
             "ok": False,
-            "error": (
-                "Eksekusi lain sedang berjalan (mulai "
-                f"{RUN_STATE['started_at']}). Tunggu sampai selesai."
-            ),
+            "error": f"Eksekusi Anda sedang berjalan (mulai {rt['run_state']['started_at']}). Tunggu sampai selesai.",
         }), 409
+    if _active_running_count() >= MAX_CONCURRENT_RUNS:
+        rt["run_lock"].release()
+        return jsonify({"ok": False, "error": f"Server sedang sibuk (maks {MAX_CONCURRENT_RUNS} eksekusi paralel). Coba sebentar lagi."}), 429
 
-    if not RUN_LOCK.acquire(blocking=False):
-        return jsonify({
-            "ok": False,
-            "error": "Eksekusi lain sedang berjalan. Tunggu sampai selesai.",
-        }), 409
-
-    _stop_manual_live_worker(wait_sec=1.5)
-    RUN_STATE["running"] = True
-    RUN_STATE["started_at"] = datetime.now().strftime("%H:%M:%S")
+    _stop_manual_live_worker(rt, wait_sec=1.5)
+    rt["run_state"]["running"] = True
+    rt["run_state"]["started_at"] = datetime.now().strftime("%H:%M:%S")
+    _EXEC_TLS.rt = rt
     try:
         return _run_all_impl()
     except Exception as e:
-        # Log traceback penuh ke file agar crash bisa didiagnosis
         tb = traceback.format_exc()
         try:
             with open(CRASH_LOG, "a", encoding="utf-8") as f:
@@ -2575,8 +2602,9 @@ def run_all():
         print(f"[CRASH] /run-all: {tb}", flush=True)
         return jsonify({"ok": False, "error": f"Error internal eksekusi: {str(e)}"}), 500
     finally:
-        RUN_STATE["running"] = False
-        RUN_LOCK.release()
+        _EXEC_TLS.rt = None
+        rt["run_state"]["running"] = False
+        rt["run_lock"].release()
 
 
 def _run_all_impl():
@@ -2634,7 +2662,8 @@ def _run_all_impl():
     # Selalu gunakan Chrome Desktop yang terlihat (visual), tidak ada mode latar belakang
     use_browser = True
 
-    excel_path = os.path.join(app.config["UPLOAD_FOLDER"], "data_nasabah_aktif.xlsx")
+    ws = _get_user_workspace()
+    excel_path = os.path.join(ws["upload_dir"], "data_nasabah_aktif.xlsx")
     if not os.path.exists(excel_path):
         return jsonify({"ok": False, "error": "File Excel belum diunggah."}), 400
 
@@ -2922,7 +2951,8 @@ def api_precheck():
     if not valid_mappings:
         errors.append("Belum ada mapping field yang lengkap (Entry ID + Kolom Excel).")
 
-    excel_path = os.path.join(app.config["UPLOAD_FOLDER"], "data_nasabah_aktif.xlsx")
+    ws = _get_user_workspace()
+    excel_path = os.path.join(ws["upload_dir"], "data_nasabah_aktif.xlsx")
     total_rows = 0
     selected_count = 0
     empty_rows = 0
@@ -3052,12 +3082,13 @@ def api_import_templates():
 # ==========================================================================
 @app.route("/api/foto", methods=["GET"])
 def api_list_foto():
+    foto_dir = _get_user_workspace()["foto_dir"]
     files = []
-    if os.path.isdir(FOTO_FOLDER):
-        for fname in sorted(os.listdir(FOTO_FOLDER)):
+    if os.path.isdir(foto_dir):
+        for fname in sorted(os.listdir(foto_dir)):
             if fname.startswith("."):
                 continue
-            fpath = os.path.join(FOTO_FOLDER, fname)
+            fpath = os.path.join(foto_dir, fname)
             if os.path.isfile(fpath):
                 st = os.stat(fpath)
                 files.append({
@@ -3074,6 +3105,7 @@ def api_upload_foto():
     if not uploaded:
         return jsonify({"ok": False, "error": "Pilih minimal satu file untuk diunggah."}), 400
 
+    foto_dir = _get_user_workspace()["foto_dir"]
     saved = []
     for f in uploaded:
         if not f or not f.filename:
@@ -3081,7 +3113,7 @@ def api_upload_foto():
         safe_name = os.path.basename(f.filename).strip()
         if not safe_name or safe_name.startswith("."):
             continue
-        f.save(os.path.join(FOTO_FOLDER, safe_name))
+        f.save(os.path.join(foto_dir, safe_name))
         saved.append(safe_name)
 
     return jsonify({"ok": True, "uploaded": saved, "count": len(saved)})
@@ -3093,7 +3125,8 @@ def api_delete_foto():
     fname = os.path.basename((data.get("name") or "").strip())
     if not fname or fname.startswith("."):
         return jsonify({"ok": False, "error": "Nama file tidak valid."}), 400
-    target = os.path.join(FOTO_FOLDER, fname)
+    foto_dir = _get_user_workspace()["foto_dir"]
+    target = os.path.join(foto_dir, fname)
     if not os.path.isfile(target):
         return jsonify({"ok": False, "error": "File tidak ditemukan."}), 404
     try:
@@ -3106,11 +3139,14 @@ def api_delete_foto():
 # ==========================================================================
 # FITUR 2, 3, 6, 8, 9, 10: LIVE BACKGROUND RUNNER + PAUSE/STOP + RETRY + SCREENSHOT + HISTORY + NOTIFY
 # ==========================================================================
-def _append_job_log(text: str, cls: str = "log-info"):
-    with JOB_LOCK:
-        JOB_STATE["logs"].append({"text": text, "cls": cls})
-        if len(JOB_STATE["logs"]) > 2000:
-            JOB_STATE["logs"] = JOB_STATE["logs"][-2000:]
+def _append_job_log(text: str, cls: str = "log-info", rt: dict = None):
+    if rt is None:
+        rt = getattr(_EXEC_TLS, "rt", None) or _get_user_runtime()
+    with rt["job_lock"]:
+        logs = rt["job_state"]["logs"]
+        logs.append({"text": text, "cls": cls})
+        if len(logs) > 2000:
+            rt["job_state"]["logs"] = logs[-2000:]
 
 
 def _background_run_worker(
@@ -3121,14 +3157,18 @@ def _background_run_worker(
     delay_sec: float,
     max_slides: int,
     row_indices_filter: list,
+    user_ws: dict,
+    rt: dict,
 ):
     pw_ctx = None
     cdp_browser = None
+    user_ctx = None
     results = []
     screenshot_on_err = load_settings(SETTINGS_FILE).get("screenshot_on_error", True)
+    _EXEC_TLS.rt = rt
 
     try:
-        excel_path = os.path.join(app.config["UPLOAD_FOLDER"], "data_nasabah_aktif.xlsx")
+        excel_path = os.path.join(user_ws["upload_dir"], "data_nasabah_aktif.xlsx")
         df = pd.read_excel(excel_path, dtype=str).fillna("")
         df.columns = [str(c).strip() for c in df.columns]
 
@@ -3142,38 +3182,40 @@ def _background_run_worker(
             for idx, row in df.iterrows():
                 target_rows.append((idx + 1, row))
 
-        with JOB_LOCK:
-            JOB_STATE["total"] = len(target_rows)
+        with rt["job_lock"]:
+            rt["job_state"]["total"] = len(target_rows)
 
         _append_job_log(
             f"[RUN] Memulai {len(target_rows)} baris | Slide maks: {max_slides} | Jeda: {delay_sec}s",
             "log-run",
+            rt=rt,
         )
 
         cdp_ok, cdp_msg = ensure_chrome_cdp_running(start_url=view_url, wait_seconds=5)
         if not cdp_ok:
-            with JOB_LOCK:
-                JOB_STATE["error"] = cdp_msg
-            _append_job_log(f"[ERROR] {cdp_msg}", "log-err")
+            with rt["job_lock"]:
+                rt["job_state"]["error"] = cdp_msg
+            _append_job_log(f"[ERROR] {cdp_msg}", "log-err", rt=rt)
             return
 
         pw_ctx = sync_playwright().start()
         try:
             if is_cdp_reachable():
                 cdp_browser = pw_ctx.chromium.connect_over_cdp(CDP_URL, timeout=6000)
+                user_ctx = _create_isolated_context(cdp_browser, rt)
         except Exception:
             cdp_browser = None
+            user_ctx = None
 
         total_target = len(target_rows)
         for pos, (row_num, row) in enumerate(target_rows):
-            # Cek Stop & Pause sebelum baris baru
-            if STOP_EVENT.is_set():
-                _append_job_log("[STOP] Eksekusi dihentikan oleh pengguna.", "log-skip")
+            if rt["stop_event"].is_set():
+                _append_job_log("[STOP] Eksekusi dihentikan oleh pengguna.", "log-skip", rt=rt)
                 break
             try:
-                _check_stop_or_pause()
+                _check_stop_or_pause(rt=rt)
             except ExecutionStoppedError:
-                _append_job_log("[STOP] Eksekusi dihentikan saat dijeda.", "log-skip")
+                _append_job_log("[STOP] Eksekusi dihentikan saat dijeda.", "log-skip", rt=rt)
                 break
 
             waktu = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -3191,9 +3233,9 @@ def _background_run_worker(
                         break
             identitas = " | ".join(identitas_parts[:2]) or f"Baris {row_num}"
 
-            with JOB_LOCK:
-                JOB_STATE["current_row"] = row_num
-                JOB_STATE["current_identitas"] = identitas
+            with rt["job_lock"]:
+                rt["job_state"]["current_row"] = row_num
+                rt["job_state"]["current_identitas"] = identitas
 
             row_mappings = copy.deepcopy(mappings_snapshot)
             payload = {}
@@ -3228,11 +3270,13 @@ def _background_run_worker(
                 if cdp_browser is None and is_cdp_reachable():
                     try:
                         cdp_browser = pw_ctx.chromium.connect_over_cdp(CDP_URL, timeout=5000)
+                        user_ctx = _create_isolated_context(cdp_browser, rt)
                     except Exception:
                         cdp_browser = None
+                        user_ctx = None
 
                 ss_name = f"err_{session_id}_row{row_num}.png"
-                ss_full = os.path.join(SCREENSHOTS_DIR, ss_name) if screenshot_on_err else ""
+                ss_full = os.path.join(user_ws["screenshots_dir"], ss_name) if screenshot_on_err else ""
 
                 try:
                     ok, detail_msg, f_logs = submit_via_playwright(
@@ -3244,9 +3288,11 @@ def _background_run_worker(
                         cdp_browser=cdp_browser,
                         is_last_row=(pos == total_target - 1),
                         screenshot_path=ss_full,
+                        foto_dir=user_ws["foto_dir"],
+                        browser_context=user_ctx,
                     )
                 except ExecutionStoppedError:
-                    _append_job_log(f"[STOP] Eksekusi dihentikan pada Baris {row_num}.", "log-skip")
+                    _append_job_log(f"[STOP] Eksekusi dihentikan pada Baris {row_num}.", "log-skip", rt=rt)
                     break
                 if not ok and ss_full and os.path.isfile(ss_full):
                     screenshot_file = ss_name
@@ -3271,25 +3317,27 @@ def _background_run_worker(
             _append_job_log(
                 f"[{item_res['waktu']}] Baris {row_num} ({identitas}) [{item_res['mode']}] -> {item_res['status']} | {item_res['detail']}",
                 log_cls,
+                rt=rt,
             )
             for fd in item_res.get("field_details", []):
-                _append_job_log(f"└─ {fd}", "log-sub")
+                _append_job_log(f"└─ {fd}", "log-sub", rt=rt)
 
-            with JOB_LOCK:
-                JOB_STATE["results"].append(item_res)
-                JOB_STATE["processed"] = len(results)
+            with rt["job_lock"]:
+                js = rt["job_state"]
+                js["results"].append(item_res)
+                js["processed"] = len(results)
                 if item_res["status"] == "BERHASIL":
-                    JOB_STATE["sukses"] += 1
+                    js["sukses"] += 1
                 elif item_res["status"] == "LEWATI":
-                    JOB_STATE["lewat"] += 1
+                    js["lewat"] += 1
                 else:
-                    JOB_STATE["gagal"] += 1
+                    js["gagal"] += 1
 
-            if delay_sec > 0 and (pos + 1) < total_target and not STOP_EVENT.is_set():
+            if delay_sec > 0 and (pos + 1) < total_target and not rt["stop_event"].is_set():
                 slept = 0.0
-                while slept < delay_sec and not STOP_EVENT.is_set():
+                while slept < delay_sec and not rt["stop_event"].is_set():
                     try:
-                        _check_stop_or_pause()
+                        _check_stop_or_pause(rt=rt)
                     except ExecutionStoppedError:
                         break
                     step = min(0.25, delay_sec - slept)
@@ -3299,28 +3347,25 @@ def _background_run_worker(
         tb = traceback.format_exc()
         try:
             with open(CRASH_LOG, "a", encoding="utf-8") as f:
-                f.write(f"\n{'='*60}\n[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] CRASH di worker\n{tb}\n")
+                f.write(f"\n{'='*60}\n[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] CRASH di worker ({rt['username']})\n{tb}\n")
         except Exception:
             pass
-        with JOB_LOCK:
-            JOB_STATE["error"] = f"Error internal eksekusi: {e}"
-        _append_job_log(f"[ERROR] {e}", "log-err")
+        with rt["job_lock"]:
+            rt["job_state"]["error"] = f"Error internal eksekusi: {e}"
+        _append_job_log(f"[ERROR] {e}", "log-err", rt=rt)
     finally:
-        _EXEC_TLS.page = None
-        if pw_ctx is not None:
+        if user_ctx is not None:
             try:
-                if cdp_browser is not None:
-                    for ctx in cdp_browser.contexts:
-                        for pg in list(ctx.pages):
-                            try:
-                                if len(ctx.pages) <= 1:
-                                    break
-                                if "docs.google.com/forms" in pg.url:
-                                    pg.close()
-                            except Exception:
-                                continue
+                _save_context_storage_state(user_ctx, rt)
             except Exception:
                 pass
+            try:
+                user_ctx.close()
+            except Exception:
+                pass
+        _EXEC_TLS.page = None
+        _EXEC_TLS.rt = None
+        if pw_ctx is not None:
             try:
                 pw_ctx.stop()
             except Exception:
@@ -3332,53 +3377,58 @@ def _background_run_worker(
         gagal_c = len(results) - sukses_c - lewat_c
 
         if results:
-            append_csv_logs(results)
+            append_csv_logs(results, log_csv_file=user_ws["log_csv_file"])
             hist_entry = {
                 "session_id": session_id,
-                "started_at": JOB_STATE.get("started_at", ""),
+                "started_at": rt["job_state"].get("started_at", ""),
                 "finished_at": finished_at,
                 "template_name": template_name or "Manual",
                 "total": len(results),
                 "sukses": sukses_c,
                 "gagal": gagal_c,
                 "lewat": lewat_c,
-                "stopped": STOP_EVENT.is_set(),
+                "stopped": rt["stop_event"].is_set(),
                 "screenshots": [
                     {"baris": r["baris"], "file": r["screenshot"], "detail": r["detail"]}
                     for r in results if r.get("screenshot")
                 ],
             }
-            save_history_entry(HISTORY_FILE, SESSIONS_DIR, hist_entry, results)
+            save_history_entry(user_ws["history_file"], user_ws["sessions_dir"], hist_entry, results)
 
         _append_job_log(
             f"[SELESAI] Total: {len(results)} | Berhasil: {sukses_c} | Gagal: {gagal_c} | Lewati: {lewat_c}",
             "log-run",
+            rt=rt,
         )
 
-        with JOB_LOCK:
-            JOB_STATE["running"] = False
-            JOB_STATE["paused"] = False
-            JOB_STATE["finished_at"] = finished_at
+        with rt["job_lock"]:
+            rt["job_state"]["running"] = False
+            rt["job_state"]["paused"] = False
+            rt["job_state"]["finished_at"] = finished_at
 
-        RUN_STATE["running"] = False
-        with REMOTE_LOGIN_LOCK:
-            REMOTE_LOGIN_STATE["mode"] = "idle"
-            REMOTE_LOGIN_STATE["active"] = False
+        rt["run_state"]["running"] = False
+        with rt["live_lock"]:
+            rt["live_state"]["mode"] = "idle"
+            rt["live_state"]["active"] = False
         try:
-            RUN_LOCK.release()
+            rt["run_lock"].release()
         except Exception:
             pass
 
 
 @app.route("/run-start", methods=["POST"])
 def api_run_start():
-    if RUN_STATE["running"] or not RUN_LOCK.acquire(blocking=False):
-        return jsonify({"ok": False, "error": "Eksekusi lain sedang berjalan. Tunggu sampai selesai."}), 409
+    rt = _get_user_runtime()
+    if rt["run_state"]["running"] or not rt["run_lock"].acquire(blocking=False):
+        return jsonify({"ok": False, "error": "Eksekusi Anda sedang berjalan. Tunggu sampai selesai."}), 409
+    if _active_running_count() >= MAX_CONCURRENT_RUNS:
+        rt["run_lock"].release()
+        return jsonify({"ok": False, "error": f"Server sedang sibuk (maks {MAX_CONCURRENT_RUNS} eksekusi paralel). Coba sebentar lagi."}), 429
 
     data = request.get_json(silent=True) or {}
     raw_form_url = (data.get("form_url") or "").strip()
     if not raw_form_url or not re.match(r"^https?://", raw_form_url, re.I):
-        RUN_LOCK.release()
+        rt["run_lock"].release()
         return jsonify({"ok": False, "error": "Link Google Form wajib diisi dengan URL yang valid (https://...)."}), 400
 
     mappings = data.get("mappings") or []
@@ -3395,12 +3445,13 @@ def api_run_start():
             mappings_snapshot.append({"entry_id": eid, "excel_col": ecol, "field_type": ftype, "slide": slide_num})
 
     if not mappings_snapshot:
-        RUN_LOCK.release()
+        rt["run_lock"].release()
         return jsonify({"ok": False, "error": "Mapping field belum diisi. Tambahkan minimal 1 mapping."}), 400
 
-    excel_path = os.path.join(app.config["UPLOAD_FOLDER"], "data_nasabah_aktif.xlsx")
+    ws = _get_user_workspace()
+    excel_path = os.path.join(ws["upload_dir"], "data_nasabah_aktif.xlsx")
     if not os.path.exists(excel_path):
-        RUN_LOCK.release()
+        rt["run_lock"].release()
         return jsonify({"ok": False, "error": "File Excel belum diunggah."}), 400
 
     try:
@@ -3421,25 +3472,25 @@ def api_run_start():
     view_url = normalize_form_url(raw_form_url, mode="viewform")
     session_id = datetime.now().strftime("%Y%m%d_%H%M%S")
 
-    _stop_manual_live_worker(wait_sec=1.5)
-    STOP_EVENT.clear()
-    PAUSE_EVENT.set()
-    RUN_STATE["running"] = True
-    RUN_STATE["started_at"] = datetime.now().strftime("%H:%M:%S")
-    with REMOTE_LOGIN_LOCK:
-        while not REMOTE_LOGIN_QUEUE.empty():
+    _stop_manual_live_worker(rt, wait_sec=1.5)
+    rt["stop_event"].clear()
+    rt["pause_event"].set()
+    rt["run_state"]["running"] = True
+    rt["run_state"]["started_at"] = datetime.now().strftime("%H:%M:%S")
+    with rt["live_lock"]:
+        while not rt["live_queue"].empty():
             try:
-                REMOTE_LOGIN_QUEUE.get_nowait()
+                rt["live_queue"].get_nowait()
             except queue.Empty:
                 break
-        REMOTE_LOGIN_STATE["active"] = True
-        REMOTE_LOGIN_STATE["mode"] = "exec"
-        REMOTE_LOGIN_STATE["url"] = view_url
-        REMOTE_LOGIN_STATE["error"] = ""
-        REMOTE_LOGIN_STATE["last_client_poll"] = time.time()
+        rt["live_state"]["active"] = True
+        rt["live_state"]["mode"] = "exec"
+        rt["live_state"]["url"] = view_url
+        rt["live_state"]["error"] = ""
+        rt["live_state"]["last_client_poll"] = time.time()
 
-    with JOB_LOCK:
-        JOB_STATE.update({
+    with rt["job_lock"]:
+        rt["job_state"].update({
             "running": True,
             "paused": False,
             "stop_requested": False,
@@ -3461,7 +3512,7 @@ def api_run_start():
 
     t = threading.Thread(
         target=_background_run_worker,
-        args=(session_id, template_name, view_url, mappings_snapshot, delay_sec, max_slides, row_indices_filter),
+        args=(session_id, template_name, view_url, mappings_snapshot, delay_sec, max_slides, row_indices_filter, ws, rt),
         daemon=True,
     )
     t.start()
@@ -3470,61 +3521,65 @@ def api_run_start():
 
 @app.route("/api/run-progress", methods=["GET"])
 def api_run_progress():
+    rt = _get_user_runtime()
     since_log = int(request.args.get("since_log", "0") or 0)
-    with JOB_LOCK:
-        logs_slice = JOB_STATE["logs"][since_log:]
+    with rt["job_lock"]:
+        js = rt["job_state"]
+        logs_slice = js["logs"][since_log:]
         return jsonify({
             "ok": True,
-            "running": JOB_STATE["running"],
-            "paused": JOB_STATE["paused"],
-            "stop_requested": JOB_STATE["stop_requested"],
-            "session_id": JOB_STATE["session_id"],
-            "template_name": JOB_STATE["template_name"],
-            "started_at": JOB_STATE["started_at"],
-            "finished_at": JOB_STATE["finished_at"],
-            "total": JOB_STATE["total"],
-            "processed": JOB_STATE["processed"],
-            "sukses": JOB_STATE["sukses"],
-            "gagal": JOB_STATE["gagal"],
-            "lewat": JOB_STATE["lewat"],
-            "current_row": JOB_STATE["current_row"],
-            "current_identitas": JOB_STATE["current_identitas"],
-            "results": list(JOB_STATE["results"]),
+            "running": js["running"],
+            "paused": js["paused"],
+            "stop_requested": js["stop_requested"],
+            "session_id": js["session_id"],
+            "template_name": js["template_name"],
+            "started_at": js["started_at"],
+            "finished_at": js["finished_at"],
+            "total": js["total"],
+            "processed": js["processed"],
+            "sukses": js["sukses"],
+            "gagal": js["gagal"],
+            "lewat": js["lewat"],
+            "current_row": js["current_row"],
+            "current_identitas": js["current_identitas"],
+            "results": list(js["results"]),
             "logs": logs_slice,
-            "next_log_index": len(JOB_STATE["logs"]),
-            "error": JOB_STATE["error"],
+            "next_log_index": len(js["logs"]),
+            "error": js["error"],
         })
 
 
 @app.route("/api/run-pause", methods=["POST"])
 def api_run_pause():
-    if not JOB_STATE["running"]:
+    rt = _get_user_runtime()
+    if not rt["job_state"]["running"]:
         return jsonify({"ok": False, "error": "Tidak ada eksekusi yang sedang berjalan."}), 400
-    with JOB_LOCK:
-        if PAUSE_EVENT.is_set():
-            PAUSE_EVENT.clear()
-            JOB_STATE["paused"] = True
+    with rt["job_lock"]:
+        if rt["pause_event"].is_set():
+            rt["pause_event"].clear()
+            rt["job_state"]["paused"] = True
             now_paused = True
         else:
-            PAUSE_EVENT.set()
-            JOB_STATE["paused"] = False
+            rt["pause_event"].set()
+            rt["job_state"]["paused"] = False
             now_paused = False
     if now_paused:
-        _append_job_log("[PAUSE] Eksekusi dijeda sementara.", "log-skip")
+        _append_job_log("[PAUSE] Eksekusi dijeda sementara.", "log-skip", rt=rt)
     else:
-        _append_job_log("[RESUME] Eksekusi dilanjutkan.", "log-run")
+        _append_job_log("[RESUME] Eksekusi dilanjutkan.", "log-run", rt=rt)
     return jsonify({"ok": True, "paused": now_paused})
 
 
 @app.route("/api/run-stop", methods=["POST"])
 def api_run_stop():
-    if not JOB_STATE["running"]:
+    rt = _get_user_runtime()
+    if not rt["job_state"]["running"]:
         return jsonify({"ok": False, "error": "Tidak ada eksekusi yang sedang berjalan."}), 400
-    STOP_EVENT.set()
-    PAUSE_EVENT.set()
-    with JOB_LOCK:
-        JOB_STATE["stop_requested"] = True
-    _append_job_log("[STOP] Permintaan berhenti diterima, menghentikan eksekusi...", "log-skip")
+    rt["stop_event"].set()
+    rt["pause_event"].set()
+    with rt["job_lock"]:
+        rt["job_state"]["stop_requested"] = True
+    _append_job_log("[STOP] Permintaan berhenti diterima, menghentikan eksekusi...", "log-skip", rt=rt)
     return jsonify({"ok": True, "stop_requested": True})
 
 
@@ -3533,13 +3588,15 @@ def api_run_stop():
 # ==========================================================================
 @app.route("/api/history", methods=["GET"])
 def api_get_history():
-    return jsonify({"ok": True, "history": load_history(HISTORY_FILE)})
+    ws = _get_user_workspace()
+    return jsonify({"ok": True, "history": load_history(ws["history_file"])})
 
 
 @app.route("/api/history/<session_id>/csv", methods=["GET"])
 def api_download_history_csv(session_id):
+    ws = _get_user_workspace()
     safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", session_id or "")
-    csv_path = os.path.join(SESSIONS_DIR, f"log_{safe_id}.csv")
+    csv_path = os.path.join(ws["sessions_dir"], f"log_{safe_id}.csv")
     if not safe_id or not os.path.isfile(csv_path):
         return "File log sesi tidak ditemukan.", 404
     return send_file(csv_path, as_attachment=True, download_name=f"log_gform_{safe_id}.csv")
@@ -3547,13 +3604,15 @@ def api_download_history_csv(session_id):
 
 @app.route("/api/history/delete", methods=["POST"])
 def api_delete_history():
+    ws = _get_user_workspace()
     data = request.get_json(silent=True) or {}
     sid = re.sub(r"[^a-zA-Z0-9_-]", "", (data.get("session_id") or ""))
-    hist = load_history(HISTORY_FILE)
+    hist = load_history(ws["history_file"])
     filtered = [h for h in hist if h.get("session_id") != sid]
-    with open(HISTORY_FILE, "w", encoding="utf-8") as f:
+    os.makedirs(os.path.dirname(ws["history_file"]), exist_ok=True)
+    with open(ws["history_file"], "w", encoding="utf-8") as f:
         json.dump(filtered, f, indent=2, ensure_ascii=False)
-    csv_path = os.path.join(SESSIONS_DIR, f"log_{sid}.csv")
+    csv_path = os.path.join(ws["sessions_dir"], f"log_{sid}.csv")
     if os.path.isfile(csv_path):
         try:
             os.remove(csv_path)
@@ -3564,10 +3623,11 @@ def api_delete_history():
 
 @app.route("/api/screenshots/<path:filename>", methods=["GET"])
 def api_get_screenshot(filename):
+    ws = _get_user_workspace()
     safe_name = os.path.basename(filename or "")
     if not safe_name.endswith(".png"):
         return "File tidak valid.", 400
-    full_path = os.path.join(SCREENSHOTS_DIR, safe_name)
+    full_path = os.path.join(ws["screenshots_dir"], safe_name)
     if not os.path.isfile(full_path):
         return "Screenshot tidak ditemukan.", 404
     return send_file(full_path, mimetype="image/png")
@@ -3648,7 +3708,5 @@ def api_delete_user():
 if __name__ == "__main__":
     host = os.environ.get("HOST", "127.0.0.1")
     port = int(os.environ.get("PORT", "5000"))
-    # threaded=True: UI tetap responsif selama eksekusi panjang.
-    # Anti-double-run dijamin oleh RUN_LOCK.acquire(blocking=False) yang atomik:
-    # hanya 1 thread Playwright yang pernah jalan bersamaan -> Chrome tidak bentrok.
+    # threaded=True: mendukung multi-user paralel dengan BrowserContext & UserRuntime terisolasi per akun.
     app.run(host=host, port=port, debug=False, use_reloader=False, threaded=True)

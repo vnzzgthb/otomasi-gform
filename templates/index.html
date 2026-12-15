@@ -65,6 +65,15 @@
       </nav>
 
       <div class="sb-foot">
+        <div class="user-session-card" id="userSessionCard">
+          <div class="usc-top">
+            <span class="usc-name" id="uscUserName"><i class="fas fa-user-circle"></i> -</span>
+            <span class="badge badge-wait" id="uscUserRole" style="font-size:9.5px;padding:2px 7px;">USER</span>
+          </div>
+          <div class="usc-exp" id="uscUserExpiry">
+            <i class="fas fa-clock"></i> <span>Memuat masa berlaku...</span>
+          </div>
+        </div>
         <div class="chrome-foot-row">
           <button type="button" class="chrome-dot off" id="chromeDot" onclick="openLiveChromePanel()" title="Klik untuk membuka layar Live Chrome CDP interaktif">
             <i class="fas fa-circle"></i>
@@ -86,7 +95,7 @@
             <i class="fas fa-bars"></i>
           </button>
           <div class="topbar-crumb">
-            <span>Otomasi GForm</span>
+            <span id="topbarUserInfo">Otomasi GForm</span>
             <strong id="pageHeading">Dashboard</strong>
           </div>
         </div>
@@ -572,6 +581,35 @@
                     <button type="button" class="btn btn-primary btn-sm" id="btnSaveSettings" onclick="saveSettingsUI()">
                       <i class="fas fa-floppy-disk"></i> Simpan Pengaturan
                     </button>
+                  </div>
+
+                  <!-- UBAH PASSWORD MANDIRI (OPERATOR / USER DB) -->
+                  <div id="selfChangePassSection" style="margin-top:18px;padding-top:14px;border-top:1px solid var(--border-subtle);">
+                    <h4 style="font-family:var(--font-display);font-size:15px;margin-bottom:10px;">
+                      <i class="fas fa-key" style="color:var(--primary);margin-right:6px;"></i> Ubah Password Akun Saya
+                    </h4>
+                    <div id="selfChangePassEnvNote" class="hint" style="display:none;margin-top:0;">
+                      Anda login sebagai Admin utama (<code>.env</code>). Untuk mengubah password admin utama, edit <code>APP_PASS</code> di file <code>.env</code>.
+                    </div>
+                    <div id="selfChangePassForm">
+                      <div class="fgroup">
+                        <label for="cpOldPass">Password Lama</label>
+                        <input type="password" class="inp" id="cpOldPass" placeholder="Masukkan password saat ini" autocomplete="current-password" />
+                      </div>
+                      <div class="row-2 fgroup" style="grid-template-columns:1fr 1fr;">
+                        <div>
+                          <label for="cpNewPass">Password Baru</label>
+                          <input type="password" class="inp" id="cpNewPass" placeholder="Min. 4 karakter" autocomplete="new-password" />
+                        </div>
+                        <div>
+                          <label for="cpConfirmPass">Konfirmasi Baru</label>
+                          <input type="password" class="inp" id="cpConfirmPass" placeholder="Ulangi password baru" autocomplete="new-password" />
+                        </div>
+                      </div>
+                      <button type="button" class="btn btn-primary btn-sm" id="btnChangeMyPass" onclick="changeMyPasswordUI()">
+                        <i class="fas fa-shield-halved"></i> Simpan Password Baru
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -2226,6 +2264,42 @@
       if (data.ok) { showPopup(data.message || "User dihapus.", "ok"); loadUsersUI(); }
     }
 
+    async function changeMyPasswordUI() {
+      const old_password = document.getElementById("cpOldPass").value;
+      const new_password = document.getElementById("cpNewPass").value;
+      const confirm_password = document.getElementById("cpConfirmPass").value;
+      if (!old_password || !new_password) {
+        showPopup("Isi password lama dan password baru terlebih dahulu.", "err");
+        return;
+      }
+      if (new_password !== confirm_password) {
+        showPopup("Konfirmasi password baru tidak cocok.", "err");
+        return;
+      }
+      const btn = document.getElementById("btnChangeMyPass");
+      btn.disabled = true;
+      try {
+        const res = await fetch("/api/auth/change-password", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ old_password, new_password, confirm_password })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          showPopup(data.error || "Gagal mengubah password.", "err");
+          return;
+        }
+        document.getElementById("cpOldPass").value = "";
+        document.getElementById("cpNewPass").value = "";
+        document.getElementById("cpConfirmPass").value = "";
+        showPopup(data.message || "Password berhasil diubah.", "ok");
+      } catch (e) {
+        showPopup("Gagal menghubungi server saat mengubah password.", "err");
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
     async function checkAuthStatus() {
       try {
         const res = await fetch("/api/auth/status");
@@ -2235,6 +2309,51 @@
           btnLogout.style.display = "flex";
         }
         currentUserRole = data.role || "admin";
+
+        // Tampilkan kartu info user login & masa berlaku di sidebar + topbar
+        const card = document.getElementById("userSessionCard");
+        const nameEl = document.getElementById("uscUserName");
+        const roleEl = document.getElementById("uscUserRole");
+        const expEl = document.getElementById("uscUserExpiry");
+        const topInfo = document.getElementById("topbarUserInfo");
+
+        const uname = data.user || "admin";
+        const roleTxt = (data.role || "admin").toUpperCase();
+        const expAt = data.expires_at || "";
+
+        let expLabel = "Lifetime";
+        let expCls = "ok";
+        if (expAt) {
+          const expDate = new Date(expAt.replace(" ", "T"));
+          const diffHrs = Math.max(0, Math.ceil((expDate.getTime() - Date.now()) / 3600000));
+          const sisa = diffHrs >= 24 ? `${Math.ceil(diffHrs / 24)} hari` : `${diffHrs} jam`;
+          expLabel = `Exp ${expAt.slice(0, 10)} (Sisa ${sisa})`;
+          expCls = diffHrs <= 24 ? "danger" : "warn";
+        }
+
+        if (card && data.ok && data.authenticated) {
+          card.classList.add("show");
+          if (nameEl) nameEl.innerHTML = `<i class="fas fa-user-circle"></i> ${escapeHtml(uname)}`;
+          if (roleEl) {
+            roleEl.className = `badge ${data.role === "admin" ? "badge-ok" : "badge-wait"}`;
+            roleEl.textContent = roleTxt;
+          }
+          if (expEl) {
+            expEl.className = `usc-exp ${expCls}`;
+            expEl.innerHTML = `<i class="fas ${expAt ? "fa-hourglass-half" : "fa-infinity"}"></i> <span>${escapeHtml(expLabel)}</span>`;
+            if (expAt) expEl.title = `Berakhir pada: ${expAt}`;
+          }
+        }
+        if (topInfo && data.ok && data.authenticated) {
+          topInfo.textContent = `${uname} · ${expAt ? expLabel : "Lifetime"}`;
+        }
+
+        // Atur form ubah password mandiri (aktif untuk user DB, info .env untuk admin utama)
+        const envNote = document.getElementById("selfChangePassEnvNote");
+        const cpForm = document.getElementById("selfChangePassForm");
+        const isEnvAdmin = (data.source === "env") || !data.enabled;
+        if (envNote) envNote.style.display = isEnvAdmin ? "block" : "none";
+        if (cpForm) cpForm.style.display = isEnvAdmin ? "none" : "block";
       } catch (e) {}
     }
 

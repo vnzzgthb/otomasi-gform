@@ -405,7 +405,55 @@ textarea:focus-visible,
   border-color: rgba(255, 255, 255, .32);
 }
 
-/* SIDEBAR FOOTER — CHROME CDP STATUS */
+/* SIDEBAR FOOTER — USER SESSION & CHROME CDP STATUS */
+.user-session-card {
+  display: none;
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+}
+.user-session-card.show {
+  display: block;
+}
+.usc-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.usc-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.usc-name i {
+  color: var(--primary);
+  font-size: 13px;
+  flex-shrink: 0;
+}
+.usc-exp {
+  margin-top: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.usc-exp.ok { color: var(--green); }
+.usc-exp.warn { color: var(--amber); }
+.usc-exp.danger { color: var(--red); }
+
 .sb-foot {
   padding-top: 12px;
   border-top: 1px solid var(--border);

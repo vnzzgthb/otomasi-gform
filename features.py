@@ -167,15 +167,41 @@ def load_users(users_file: str) -> list:
 
 
 def is_user_still_active(username: str, env_user: str, users_file: str) -> bool:
+    return get_user_info(username, env_user, users_file) is not None
+
+
+def get_user_info(username: str, env_user: str, users_file: str):
     uname = (username or "").strip()
     if not uname:
-        return False
+        return None
     if env_user and hmac.compare_digest(uname, env_user):
-        return True
+        return {"username": env_user, "role": "admin", "source": "env", "expires_at": ""}
     for u in load_users(users_file):
         if hmac.compare_digest(uname, str(u.get("username") or "")):
-            return True
-    return False
+            return {
+                "username": u["username"],
+                "role": u.get("role") if u.get("role") in ("admin", "operator") else "operator",
+                "source": "db",
+                "expires_at": str(u.get("expires_at") or ""),
+            }
+    return None
+
+
+def change_user_password(users_file: str, username: str, old_password: str, new_password: str) -> tuple[bool, str]:
+    uname = (username or "").strip()
+    if not new_password or len(new_password) < 4:
+        return False, "Password baru minimal 4 karakter."
+    users = load_users(users_file)
+    for u in users:
+        if hmac.compare_digest(uname, str(u.get("username") or "")):
+            pw_hash = str(u.get("password_hash") or "")
+            if not pw_hash or not check_password_hash(pw_hash, old_password or ""):
+                return False, "Password lama salah."
+            u["password_hash"] = generate_password_hash(new_password)
+            u["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            save_users(users_file, users)
+            return True, "Password berhasil diubah."
+    return False, "Akun tidak ditemukan atau sudah kedaluwarsa."
 
 
 def save_users(users_file: str, users: list):
