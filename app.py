@@ -93,9 +93,10 @@ app = Flask(__name__)
 app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
 app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024  # 50 MB max upload
 app.secret_key = _load_or_create_secret_key()
+SESSION_TIMEOUT_MINUTES = max(5, int(os.environ.get("SESSION_TIMEOUT_MINUTES", "60") or "60"))
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
-app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=7)
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(minutes=SESSION_TIMEOUT_MINUTES)
 app.config["SESSION_REFRESH_EACH_REQUEST"] = False
 
 AUTH_LOCK = threading.RLock()
@@ -147,6 +148,15 @@ def _is_session_authenticated() -> bool:
     sid = session.get("sid")
     uname = str(session.get("user") or "").strip()
     role = str(session.get("role") or "")
+    login_at = int(session.get("login_at") or 0)
+    if login_at > 0 and (time.time() - login_at) >= (SESSION_TIMEOUT_MINUTES * 60):
+        _clear_and_revoke_session()
+        if uname:
+            try:
+                _clear_google_session(uname)
+            except Exception:
+                pass
+        return False
     with AUTH_LOCK:
         if sid and sid in REVOKED_SESSIONS:
             session.clear()
@@ -2214,6 +2224,7 @@ def api_auth_login():
         session.permanent = True
         session["authenticated"] = True
         session["sid"] = new_sid
+        session["login_at"] = int(time.time())
         session["user"] = matched["username"]
         session["role"] = matched["role"]
         return jsonify({"ok": True, "success": True, "user": matched["username"], "role": matched["role"]})
