@@ -85,7 +85,7 @@ x-casaos:
   author: vnzzgthb
   developer: vnzzgthb
   icon: https://raw.githubusercontent.com/vnzzgthb/otomasi-gform/main/static/icon.svg
-  scheme: http
-  hostname: ""
-  port_map: "5000"
+  scheme: ${APP_SCHEME:-http}
+  hostname: ${APP_DOMAIN:-}
+  port_map: "${APP_PORT_MAP:-5000}"
   index: /

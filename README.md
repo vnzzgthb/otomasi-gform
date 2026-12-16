@@ -112,11 +112,18 @@ docker compose up -d --build
    - Buka **CasaOS Web UI** -> klik **`+`** -> **Install a customized app** -> klik tombol **Import** (ikon panah atas di kanan atas).
    - Tempel isi file **`docker-compose.yml`** (hapus baris `build: .` saat import di CasaOS Web UI karena image `otomasi-gform:latest` sudah selesai di-build, lalu sesuaikan volume misal `/DATA/AppData/otomasi-gform/data:/app/data`).
    - Klik **Submit** -> Logo **Otomasi GForm** langsung muncul di dashboard CasaOS dan saat diklik langsung membuka `http://<IP-CASAOS>:5000/`!
-2. **Cara Cepat (Jika Container Sudah Jalan via CLI):**
+2. **Cara Cepat (Jika Container Sudah Jalan via CLI atau Pakai Domain Cloudflare):**
    - Di CasaOS Web UI, klik titik tiga (**⋮**) pada container `otomasi-gform` -> **Settings**:
      - **Icon URL:** `https://raw.githubusercontent.com/vnzzgthb/otomasi-gform/main/static/icon.svg`
-     - **Web UI:** pilih `http`, port `5000`, path `/`
+     - **Web UI (Akses LAN Lokal):** pilih `http`, port `5000`, path `/`
+     - **Web UI (Akses Pakai Domain / Cloudflare Tunnel):** pilih **`https`**, kolom domain/host isi **`gform.domainanda.com`**, port **`443`** (atau kosongkan), path **`/`**
      - Klik **Save**.
+   - Atau atur otomatis sebelum import di file `.env`:
+     ```env
+     APP_SCHEME=https
+     APP_DOMAIN=gform.domainanda.com
+     APP_PORT_MAP=443
+     ```
 
 ### Update Docker / CasaOS
 ```bash
