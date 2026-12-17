@@ -172,8 +172,9 @@ fi
 # Pastikan network eksternal ada
 $DOCKER_CMD network inspect "${TRAEFIK_NETWORK}" >/dev/null 2>&1 || $DOCKER_CMD network create "${TRAEFIK_NETWORK}" >/dev/null
 
-# 4. Pasang override Traefik & bangun container aplikasi
+# 4. Pasang override Traefik & kunci port 5000 hanya di localhost (akses publik lewat HTTPS Traefik)
 echo "[4/5] Memasang docker-compose.override.yml untuk Traefik..."
+set_env_var "BIND_HOST" "127.0.0.1"
 cp docker-compose.traefik.yml docker-compose.override.yml
 mkdir -p data uploads foto chrome_real_session
 

@@ -4,7 +4,6 @@
 
 services:
   otomasi-gform:
-    ports: !reset []
     networks:
       - traefik_proxy
     labels:

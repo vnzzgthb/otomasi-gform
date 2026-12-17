@@ -7,7 +7,8 @@ services:
     container_name: otomasi-gform
     restart: unless-stopped
     ports:
-      - target: 5000
+      - host_ip: "${BIND_HOST:-0.0.0.0}"
+        target: 5000
         published: "5000"
         protocol: tcp
     environment:
