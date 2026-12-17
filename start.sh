@@ -137,7 +137,7 @@ fi
 
 echo "[2/3] Menjalankan server aplikasi di http://${HOST}:${PORT} ..."
 if [ -x ".venv/bin/gunicorn" ]; then
-  HOST="$HOST" PORT="$PORT" CDP_PORT="$CDP_PORT" .venv/bin/gunicorn --bind "${HOST}:${PORT}" --workers 1 --threads 8 --timeout 600 app:app &
+  HOST="$HOST" PORT="$PORT" CDP_PORT="$CDP_PORT" .venv/bin/gunicorn --bind "${HOST}:${PORT}" --workers 1 --threads 16 --timeout 600 app:app &
 else
   HOST="$HOST" PORT="$PORT" CDP_PORT="$CDP_PORT" "$PYTHON_BIN" app.py &
 fi

@@ -93,8 +93,10 @@ fi
 
 # 2. Siapkan .env
 echo "[2/5] Menyiapkan konfigurasi .env..."
+FRESH_ENV=0
 if [ ! -f ".env" ] && [ -f ".env.example" ]; then
   cp .env.example .env
+  FRESH_ENV=1
 fi
 touch .env
 
@@ -242,10 +244,10 @@ TOTAL_MEM_MB="$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo 2>/dev/null 
 if ! grep -q "^MEM_LIMIT=" .env 2>/dev/null; then
   set_env_var "MEM_LIMIT" "$((TOTAL_MEM_MB * 65 / 100))m"
 fi
-if ! grep -q "^MAX_CONCURRENT_RUNS=" .env 2>/dev/null; then
+if ! grep -q "^MAX_CONCURRENT_RUNS=" .env 2>/dev/null || [ "$FRESH_ENV" -eq 1 ]; then
   if [ "$TOTAL_MEM_MB" -le 2600 ]; then
     set_env_var "MAX_CONCURRENT_RUNS" "2"
-    echo "      RAM VPS terdeteksi ${TOTAL_MEM_MB} MB -> otomatis set MAX_CONCURRENT_RUNS=2 (aman & ringan)."
+    echo "      RAM VPS terdeteksi ${TOTAL_MEM_MB} MB -> set awal MAX_CONCURRENT_RUNS=2 (bisa diubah manual di .env)."
   elif [ "$TOTAL_MEM_MB" -le 5000 ]; then
     set_env_var "MAX_CONCURRENT_RUNS" "5"
   else

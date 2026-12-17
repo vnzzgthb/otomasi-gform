@@ -43,6 +43,9 @@ services:
         - container: AUTH_ENABLED
           description:
             en_us: Aktifkan halaman login (true/false)
+        - container: MAX_CONCURRENT_RUNS
+          description:
+            en_us: Batas maksimal akun yang bisa eksekusi paralel bersamaan
         - container: TZ
           description:
             en_us: Zona waktu server
