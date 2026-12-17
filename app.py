@@ -24,6 +24,8 @@ import pandas as pd
 import requests
 from playwright.sync_api import sync_playwright
 from features import (
+    atomic_write_json,
+    user_workspace_slug,
     parse_fb_public_load_data,
     auto_match_excel_col,
     load_users,
@@ -279,7 +281,7 @@ def _get_validated_auth():
                 g._validated_auth = None
                 return None
 
-    if not is_user_still_active(uname, APP_USER, USERS_FILE):
+    if not is_user_still_active(uname, APP_USER, USERS_FILE, on_expired=_purge_deleted_user_artifacts):
         if claims["via"] == "cookie":
             session.clear()
         g._validated_auth = None
@@ -972,8 +974,37 @@ def _current_username() -> str:
 
 
 def _safe_user_slug(username: str) -> str:
-    slug = re.sub(r"[^a-z0-9_-]", "_", (username or "").strip().lower()).strip("_")
-    return slug or "default"
+    return user_workspace_slug(username)
+
+
+def _purge_deleted_user_artifacts(username: str):
+    """Hentikan sesi aktif, hapus runtime RAM & bersihkan folder user_data saat akun operator dihapus/expired."""
+    uname = (username or "").strip()
+    if not uname or uname.lower() == APP_USER.lower():
+        return
+    ukey = uname.lower()
+    with AUTH_LOCK:
+        old_sid = ACTIVE_OPERATOR_SID.pop(ukey, None)
+        if old_sid:
+            REVOKED_SESSIONS.add(old_sid)
+    with RUNTIMES_LOCK:
+        rt = USER_RUNTIMES.get(ukey)
+    if rt is not None:
+        rt["stop_event"].set()
+        rt["pause_event"].set()
+        try:
+            _clear_google_session(uname)
+        except Exception:
+            pass
+        with RUNTIMES_LOCK:
+            if not rt["run_state"]["running"]:
+                USER_RUNTIMES.pop(ukey, None)
+    slug = _safe_user_slug(uname)
+    if slug and slug != "default" and slug != _safe_user_slug(APP_USER):
+        ud_base = os.path.realpath(os.path.join(DATA_DIR, "user_data"))
+        target_dir = os.path.realpath(os.path.join(ud_base, slug))
+        if target_dir.startswith(ud_base + os.sep) and os.path.isdir(target_dir):
+            shutil.rmtree(target_dir, ignore_errors=True)
 
 
 def _get_user_workspace(username: str = None) -> dict:
@@ -1023,9 +1054,7 @@ def load_templates(ws: dict = None):
 
 def save_templates(templates, ws: dict = None):
     tpl_file = (ws or _get_user_workspace())["template_file"]
-    os.makedirs(os.path.dirname(tpl_file), exist_ok=True)
-    with open(tpl_file, "w", encoding="utf-8") as f:
-        json.dump(templates, f, indent=2, ensure_ascii=False)
+    atomic_write_json(tpl_file, templates)
 
 
 def normalize_form_url(raw_url: str, mode: str = "formResponse") -> str:
@@ -1123,12 +1152,25 @@ def norm_text(s: str) -> str:
     return re.sub(r"\s+", " ", (s or "").strip().lower())
 
 
-def match_candidate(target_norm: str, candidates: list) -> bool:
+def exact_match_candidate(target_norm: str, candidates: list, allow_leading_num: bool = False) -> bool:
+    if not target_norm:
+        return False
     for c in candidates:
         if not c:
             continue
         if target_norm == c:
             return True
+        if allow_leading_num and target_norm.isdigit() and re.match(rf"^{re.escape(target_norm)}(?:\b|\s*[-:.)])", c):
+            return True
+    return False
+
+
+def match_candidate(target_norm: str, candidates: list) -> bool:
+    if exact_match_candidate(target_norm, candidates):
+        return True
+    for c in candidates:
+        if not c:
+            continue
         if len(target_norm) >= 2 and target_norm in c:
             return True
         if len(c) >= 2 and c in target_norm:
@@ -1616,15 +1658,22 @@ def fill_question_block(page, question_block, field_type: str, raw_val: str, fil
                         target_container = grp
                         break
 
-            opts = target_container.locator(f'div[role="{role_target}"]')
-            for o_i in range(opts.count()):
-                opt = opts.nth(o_i)
-                cands = [
-                    norm_text(opt.get_attribute("data-value") or ""),
-                    norm_text(opt.get_attribute("aria-label") or ""),
-                    norm_text(opt.inner_text() or ""),
-                ]
-                if match_candidate(c_norm, cands):
+                opts = target_container.locator(f'div[role="{role_target}"]')
+                opt_entries = []
+                for o_i in range(opts.count()):
+                    opt = opts.nth(o_i)
+                    cands = [
+                        norm_text(opt.get_attribute("data-value") or ""),
+                        norm_text(opt.get_attribute("aria-label") or ""),
+                        norm_text(opt.inner_text() or ""),
+                    ]
+                    opt_entries.append((opt, cands))
+
+                chosen_opts = [opt for opt, cands in opt_entries if exact_match_candidate(c_norm, cands)]
+                if not chosen_opts:
+                    chosen_opts = [opt for opt, cands in opt_entries if match_candidate(c_norm, cands)]
+
+                for opt in chosen_opts:
                     if (opt.get_attribute("aria-checked") or "").lower() != "true":
                         opt.scroll_into_view_if_needed()
                         opt.click(force=True)
@@ -1643,18 +1692,37 @@ def fill_question_block(page, question_block, field_type: str, raw_val: str, fil
         if listbox.count() > 0:
             listbox.first.scroll_into_view_if_needed()
             listbox.first.click(force=True)
-            time.sleep(0.1)
-            options = page.locator('div[role="option"]')
-            for i in range(options.count()):
-                opt = options.nth(i)
-                cands = [
-                    norm_text(opt.get_attribute("data-value") or ""),
-                    norm_text(opt.inner_text() or ""),
-                ]
-                if any(match_candidate(t, cands) for t in targets):
-                    opt.click(force=True)
-                    time.sleep(0.05)
-                    return f"Dropdown dipilih: '{raw_val}'"
+            vis_opts = []
+            for _ in range(12):
+                time.sleep(0.12)
+                popup_opts = page.locator('div[role="presentation"] div[role="option"], div[role="option"]')
+                vis_opts = []
+                for i in range(popup_opts.count()):
+                    opt = popup_opts.nth(i)
+                    try:
+                        if not opt.is_visible():
+                            continue
+                        dv = norm_text(opt.get_attribute("data-value") or "")
+                        it = norm_text(opt.inner_text() or "")
+                        if not dv and it in ("", "choose", "pilih"):
+                            continue
+                        vis_opts.append((opt, [dv, it]))
+                    except Exception:
+                        continue
+                if vis_opts:
+                    break
+
+            for matcher in (exact_match_candidate, match_candidate):
+                for opt, cands in vis_opts:
+                    if any(matcher(t, cands) for t in targets):
+                        opt.click(force=True)
+                        time.sleep(0.08)
+                        return f"Dropdown dipilih: '{raw_val}'"
+            try:
+                page.keyboard.press("Escape")
+                time.sleep(0.05)
+            except Exception:
+                pass
 
         native_sel = question_block.locator("select")
         if native_sel.count() > 0:
@@ -1678,6 +1746,8 @@ def fill_question_block(page, question_block, field_type: str, raw_val: str, fil
         'input:not([type="file"]):not([type="radio"]):not([type="checkbox"]):not([type="hidden"])'
     )
 
+    is_scale_or_rating = ftype in ("rating", "linear_scale")
+    choice_entries = []
     for i in range(choice_items.count()):
         item = choice_items.nth(i)
         parent_txt = ""
@@ -1690,16 +1760,14 @@ def fill_question_block(page, question_block, field_type: str, raw_val: str, fil
             grandparent_txt = item.locator("xpath=../..").inner_text() or ""
         except Exception:
             grandparent_txt = ""
-        raw_opt_txt = (
-            item.get_attribute("data-value")
-            or item.get_attribute("aria-label")
-            or item.inner_text()
-            or parent_txt
-            or grandparent_txt
-            or ""
-        ).strip()
+        dv = item.get_attribute("data-value") or ""
+        al = item.get_attribute("aria-label") or ""
+        it = item.inner_text() or ""
+        raw_opt_txt = (dv or al or it or parent_txt or grandparent_txt or "").strip()
         if raw_opt_txt:
             available_options.append(raw_opt_txt)
+        cands = [norm_text(dv), norm_text(al), norm_text(it), norm_text(parent_txt), norm_text(grandparent_txt)]
+        choice_entries.append((item, cands, raw_opt_txt))
 
     def ensure_checked(el):
         el.scroll_into_view_if_needed()
@@ -1740,39 +1808,20 @@ def fill_question_block(page, question_block, field_type: str, raw_val: str, fil
 
     for raw_t, t in targets:
         found_this = False
-        for i in range(choice_items.count()):
-            item = choice_items.nth(i)
-            parent_txt = ""
-            grandparent_txt = ""
-            try:
-                parent_txt = item.locator("xpath=..").inner_text() or ""
-            except Exception:
-                parent_txt = ""
-            try:
-                grandparent_txt = item.locator("xpath=../..").inner_text() or ""
-            except Exception:
-                grandparent_txt = ""
+        # Prioritaskan kecocokan persis (agar "Ya" tidak nyasar ke "Tidak Yakin" / "10" ke "100"), baru fallback ke substring
+        matched_entries = [
+            entry for entry in choice_entries
+            if exact_match_candidate(t, entry[1], allow_leading_num=is_scale_or_rating)
+        ]
+        if not matched_entries:
+            matched_entries = [entry for entry in choice_entries if match_candidate(t, entry[1])]
 
-            cands = [
-                norm_text(item.get_attribute("data-value") or ""),
-                norm_text(item.get_attribute("aria-label") or ""),
-                norm_text(item.inner_text() or ""),
-                norm_text(parent_txt),
-                norm_text(grandparent_txt),
-            ]
-            if match_candidate(t, cands):
-                ensure_checked(item)
-                chosen_txt = (
-                    item.get_attribute("data-value")
-                    or item.get_attribute("aria-label")
-                    or item.inner_text()
-                    or parent_txt
-                    or raw_t
-                ).strip()
-                matched_labels.append(chosen_txt)
-                found_this = True
-                if not is_multi:
-                    break
+        for item, _, raw_opt_txt in matched_entries:
+            ensure_checked(item)
+            matched_labels.append(raw_opt_txt or raw_t)
+            found_this = True
+            if not is_multi:
+                break
 
         if not found_this and other_input.count() > 0 and choice_items.count() > 0:
             last_item = choice_items.nth(choice_items.count() - 1)
@@ -2388,7 +2437,7 @@ def logout_page():
 def api_auth_status():
     claims = _get_validated_auth()
     authed = claims is not None
-    uinfo = get_user_info(claims["user"], APP_USER, USERS_FILE) if (AUTH_ENABLED and claims) else None
+    uinfo = get_user_info(claims["user"], APP_USER, USERS_FILE, on_expired=_purge_deleted_user_artifacts) if (AUTH_ENABLED and claims) else None
     auth_token = ""
     if AUTH_ENABLED and claims and uinfo:
         auth_token = _issue_auth_token(uinfo["username"], uinfo["role"], claims["sid"], claims["login_at"])
@@ -2447,7 +2496,9 @@ def api_auth_login():
             "error": f"Terlalu banyak gagal login pada {target_lbl}. Coba lagi dalam {wait_sec} detik.",
         }), 429
 
-    matched = verify_user_credentials(username, password, APP_USER, APP_PASS, USERS_FILE)
+    matched = verify_user_credentials(
+        username, password, APP_USER, APP_PASS, USERS_FILE, on_expired=_purge_deleted_user_artifacts
+    )
     if matched:
         _clear_login_failures(fail_key)
         _clear_google_session(matched["username"])
@@ -3886,7 +3937,7 @@ def api_run_start():
 
     template_name = (data.get("template_name") or "").strip()
     view_url = normalize_form_url(raw_form_url, mode="viewform")
-    session_id = datetime.now().strftime("%Y%m%d_%H%M%S")
+    session_id = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(2)}"
 
     _stop_manual_live_worker(rt, wait_sec=1.5)
     rt["stop_event"].clear()
@@ -4041,9 +4092,7 @@ def api_delete_history():
     sid = re.sub(r"[^a-zA-Z0-9_-]", "", (data.get("session_id") or ""))
     hist = load_history(ws["history_file"])
     filtered = [h for h in hist if h.get("session_id") != sid]
-    os.makedirs(os.path.dirname(ws["history_file"]), exist_ok=True)
-    with open(ws["history_file"], "w", encoding="utf-8") as f:
-        json.dump(filtered, f, indent=2, ensure_ascii=False)
+    atomic_write_json(ws["history_file"], filtered)
     csv_path = os.path.join(ws["sessions_dir"], f"log_{sid}.csv")
     if os.path.isfile(csv_path):
         try:
@@ -4080,7 +4129,7 @@ def api_list_users():
     users = [
         {"username": APP_USER, "role": "admin", "source": "env", "expires_at": "", "created_at": "Default (.env)"}
     ]
-    for u in load_users(USERS_FILE):
+    for u in load_users(USERS_FILE, on_expired=_purge_deleted_user_artifacts):
         users.append({
             "username": u.get("username", ""),
             "role": u.get("role", "operator"),
@@ -4122,6 +4171,7 @@ def api_delete_user():
     ok, msg = delete_user(USERS_FILE, uname)
     if not ok:
         return jsonify({"ok": False, "error": msg}), 404
+    _purge_deleted_user_artifacts(uname)
     return jsonify({"ok": True, "message": msg})
 
 

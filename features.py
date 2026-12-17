@@ -136,6 +136,25 @@ def auto_match_excel_col(question_title: str, excel_columns: list) -> str:
 # MULTI-USER MANAGEMENT (THREAD-SAFE & ATOMIC WRITE)
 # ==========================================================================
 _USERS_IO_LOCK = threading.RLock()
+_JSON_IO_LOCK = threading.RLock()
+
+
+def atomic_write_json(file_path: str, payload):
+    with _JSON_IO_LOCK:
+        parent = os.path.dirname(file_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        tmp_path = f"{file_path}.tmp.{os.getpid()}.{threading.get_ident()}"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, file_path)
+
+
+def user_workspace_slug(username: str) -> str:
+    slug = re.sub(r"[^a-z0-9_-]", "_", (username or "").strip().lower()).strip("_")
+    return slug or "default"
 
 
 def _is_user_expired(user: dict, now: datetime) -> bool:
@@ -148,7 +167,8 @@ def _is_user_expired(user: dict, now: datetime) -> bool:
         return False
 
 
-def load_users(users_file: str) -> list:
+def load_users(users_file: str, on_expired=None) -> list:
+    expired_names = []
     with _USERS_IO_LOCK:
         if not os.path.exists(users_file):
             return []
@@ -161,26 +181,41 @@ def load_users(users_file: str) -> list:
             return []
 
         now = datetime.now()
-        active = [u for u in data if isinstance(u, dict) and not _is_user_expired(u, now)]
+        active = []
+        for u in data:
+            if not isinstance(u, dict):
+                continue
+            if _is_user_expired(u, now):
+                uname_exp = str(u.get("username") or "").strip()
+                if uname_exp:
+                    expired_names.append(uname_exp)
+            else:
+                active.append(u)
         if len(active) != len(data):
             try:
                 save_users(users_file, active)
             except Exception:
                 pass
-        return active
+    if on_expired and expired_names:
+        for exp_u in expired_names:
+            try:
+                on_expired(exp_u)
+            except Exception:
+                pass
+    return active
 
 
-def is_user_still_active(username: str, env_user: str, users_file: str) -> bool:
-    return get_user_info(username, env_user, users_file) is not None
+def is_user_still_active(username: str, env_user: str, users_file: str, on_expired=None) -> bool:
+    return get_user_info(username, env_user, users_file, on_expired=on_expired) is not None
 
 
-def get_user_info(username: str, env_user: str, users_file: str):
+def get_user_info(username: str, env_user: str, users_file: str, on_expired=None):
     uname = (username or "").strip()
     if not uname:
         return None
     if env_user and hmac.compare_digest(uname, env_user):
         return {"username": env_user, "role": "admin", "source": "env", "expires_at": ""}
-    for u in load_users(users_file):
+    for u in load_users(users_file, on_expired=on_expired):
         if hmac.compare_digest(uname, str(u.get("username") or "")):
             return {
                 "username": u["username"],
@@ -211,24 +246,16 @@ def change_user_password(users_file: str, username: str, old_password: str, new_
 
 def save_users(users_file: str, users: list):
     with _USERS_IO_LOCK:
-        parent = os.path.dirname(users_file)
-        if parent:
-            os.makedirs(parent, exist_ok=True)
-        tmp_path = f"{users_file}.tmp.{os.getpid()}.{threading.get_ident()}"
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(users, f, indent=2, ensure_ascii=False)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_path, users_file)
+        atomic_write_json(users_file, users)
 
 
-def verify_user_credentials(username: str, password: str, env_user: str, env_pass: str, users_file: str):
+def verify_user_credentials(username: str, password: str, env_user: str, env_pass: str, users_file: str, on_expired=None):
     """Cek kredensial terhadap admin .env maupun user tambahan di users.json.
     Return dict {'username': ..., 'role': 'admin'|'operator'} jika valid, else None."""
     if env_user and hmac.compare_digest(username, env_user) and hmac.compare_digest(password, env_pass):
         return {"username": env_user, "role": "admin", "source": "env"}
 
-    for u in load_users(users_file):
+    for u in load_users(users_file, on_expired=on_expired):
         if hmac.compare_digest(username, str(u.get("username") or "")):
             pw_hash = str(u.get("password_hash") or "")
             if pw_hash and check_password_hash(pw_hash, password):
@@ -250,6 +277,8 @@ def upsert_user(
     uname = (username or "").strip()
     if not uname or len(uname) < 2:
         return False, "Username minimal 2 karakter."
+    if not re.match(r"^[A-Za-z0-9_.-]{2,40}$", uname):
+        return False, "Username hanya boleh huruf, angka, titik (.), garis bawah (_), atau strip (-), maks 40 karakter."
     if role not in ("admin", "operator"):
         role = "operator"
 
@@ -271,8 +300,10 @@ def upsert_user(
 
     with _USERS_IO_LOCK:
         users = load_users(users_file)
+        new_slug = user_workspace_slug(uname)
         for u in users:
-            if u.get("username", "").lower() == uname.lower():
+            existing_u = str(u.get("username") or "")
+            if existing_u.lower() == uname.lower():
                 u["role"] = role
                 u["duration_days"] = days
                 u["expires_at"] = expires_at
@@ -281,6 +312,8 @@ def upsert_user(
                 u["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 save_users(users_file, users)
                 return True, f"User '{uname}' diperbarui ({dur_label})."
+            if user_workspace_slug(existing_u) == new_slug:
+                return False, f"Username '{uname}' bentrok dengan akun '{existing_u}'."
 
         if not password or len(password) < 4:
             return False, "Password minimal 4 karakter untuk user baru."
@@ -337,9 +370,7 @@ def save_settings(settings_file: str, payload: dict) -> dict:
                 cur[k] = bool(payload[k])
             else:
                 cur[k] = str(payload[k] or "").strip()
-    os.makedirs(os.path.dirname(settings_file), exist_ok=True)
-    with open(settings_file, "w", encoding="utf-8") as f:
-        json.dump(cur, f, indent=2, ensure_ascii=False)
+    atomic_write_json(settings_file, cur)
     return cur
 
 
@@ -376,6 +407,4 @@ def save_history_entry(history_file: str, sessions_dir: str, entry: dict, result
     hist = load_history(history_file)
     hist.insert(0, entry)
     hist = hist[:100]  # Simpan 100 sesi terbaru
-    os.makedirs(os.path.dirname(history_file), exist_ok=True)
-    with open(history_file, "w", encoding="utf-8") as f:
-        json.dump(hist, f, indent=2, ensure_ascii=False)
+    atomic_write_json(history_file, hist)

@@ -725,7 +725,18 @@
           if (!hdrs.has("X-Auth-Token")) hdrs.set("X-Auth-Token", tok);
           init.headers = hdrs;
         }
-        return origFetch(input, init);
+        return origFetch(input, init).then(res => {
+          if (
+            isSameOrigin &&
+            res.status === 401 &&
+            !/\/api\/auth\/(login|logout|status)/.test(urlStr)
+          ) {
+            sessionStorage.removeItem(TAB_AUTH_TOKEN_KEY);
+            sessionStorage.removeItem(TAB_AUTH_USER_KEY);
+            window.location.replace("/login?switch=1");
+          }
+          return res;
+        });
       };
 
       document.addEventListener("click", (ev) => {
@@ -944,7 +955,26 @@
       if (!text.trim()) { showPopup("Belum ada log untuk disalin.", "err"); return; }
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(text).then(() => showPopup("Log disalin ke clipboard.", "ok"))
-          .catch(() => showPopup("Gagal menyalin ke clipboard.", "err"));
+          .catch(() => fallbackCopyText(text));
+      } else {
+        fallbackCopyText(text);
+      }
+    }
+
+    function fallbackCopyText(text) {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand("copy");
+        showPopup("Log disalin ke clipboard.", "ok");
+      } catch (_) {
+        showPopup("Gagal menyalin ke clipboard.", "err");
+      } finally {
+        ta.remove();
       }
     }
 
@@ -1412,7 +1442,8 @@
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
     }
 
     // ===== FITUR 2, 3, 6: LIVE BACKGROUND EXECUTION + PAUSE / STOP / RETRY =====
@@ -1640,7 +1671,7 @@
               <div class="foto-name" title="${escapeHtml(f.name)}"><i class="fas fa-file-image" style="color:var(--primary);margin-right:6px;"></i>${escapeHtml(f.name)}</div>
               <div class="foto-meta">${f.size_kb} KB · ${escapeHtml(f.modified)}</div>
             </div>
-            <button type="button" class="btn btn-danger btn-sm" style="padding:6px 9px;" onclick="deleteFoto('${escapeHtml(f.name)}')" title="Hapus file">
+            <button type="button" class="btn btn-danger btn-sm" style="padding:6px 9px;" data-name="${escapeHtml(f.name)}" onclick="deleteFoto(this.dataset.name)" title="Hapus file">
               <i class="fas fa-trash-can"></i>
             </button>
           </div>
@@ -1698,7 +1729,7 @@
             <td><span class="badge badge-skip">${h.lewat}</span></td>
             <td>
               <a href="/api/history/${encodeURIComponent(h.session_id)}/csv" class="btn btn-primary btn-sm" style="padding:4px 9px;font-size:11.5px;"><i class="fas fa-file-csv"></i> CSV</a>
-              <button type="button" class="btn btn-danger btn-sm" style="padding:4px 9px;font-size:11.5px;" onclick="deleteHistory('${escapeHtml(h.session_id)}')"><i class="fas fa-trash-can"></i></button>
+              <button type="button" class="btn btn-danger btn-sm" style="padding:4px 9px;font-size:11.5px;" data-sid="${escapeHtml(h.session_id)}" onclick="deleteHistory(this.dataset.sid)"><i class="fas fa-trash-can"></i></button>
             </td>
           </tr>`).join("");
       } catch (e) {
@@ -2264,7 +2295,7 @@
             <td><b>${escapeHtml(u.username)}</b></td>
             <td><span class="badge ${u.role === 'admin' ? 'badge-ok' : 'badge-wait'}">${escapeHtml(u.role.toUpperCase())}</span></td>
             <td>${formatUserExpiryBadge(u.expires_at)}</td>
-            <td>${u.source === 'env' ? '<span style="color:var(--muted);font-size:11px;">Utama</span>' : `<button type="button" class="btn btn-danger btn-sm" style="padding:3px 8px;font-size:11px;" onclick="deleteUserUI('${escapeHtml(u.username)}')"><i class="fas fa-trash-can"></i></button>`}</td>
+            <td>${u.source === 'env' ? '<span style="color:var(--muted);font-size:11px;">Utama</span>' : `<button type="button" class="btn btn-danger btn-sm" style="padding:3px 8px;font-size:11px;" data-uname="${escapeHtml(u.username)}" onclick="deleteUserUI(this.dataset.uname)"><i class="fas fa-trash-can"></i></button>`}</td>
           </tr>
         `).join("");
       } catch (e) {}
