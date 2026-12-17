@@ -213,11 +213,17 @@ class ExecutionStoppedError(Exception):
     pass
 
 
+class GoogleLoginRequiredError(Exception):
+    """Dilempar saat Google Form mewajibkan login Google tetapi pengguna belum login."""
+    pass
+
+
 def _new_job_state() -> dict:
     return {
         "running": False,
         "paused": False,
         "stop_requested": False,
+        "login_required": False,
         "session_id": "",
         "template_name": "",
         "started_at": "",
@@ -1106,7 +1112,7 @@ def upload_and_verify_file(page, question_block, raw_val: str, file_abs_path: st
             if page.is_closed():
                 raise RuntimeError("Halaman browser tertutup saat proses upload foto berlangsung.")
             block_txt = norm_text(question_block.inner_text())
-        except ExecutionStoppedError:
+        except (ExecutionStoppedError, GoogleLoginRequiredError):
             raise
         except Exception:
             block_txt = ""
@@ -1157,10 +1163,25 @@ def upload_and_verify_file(page, question_block, raw_val: str, file_abs_path: st
         try:
             page.locator(picker_iframe_sel).first.wait_for(state="visible", timeout=6000)
         except Exception:
+            if _page_requires_google_login(page):
+                raise GoogleLoginRequiredError(
+                    "Google Form ini mewajibkan Login Google (fitur Upload File). Eksekusi dihentikan otomatis — silakan login dulu di menu 'Login Google'."
+                )
             # Coba klik ulang sekali jika klik pertama belum memicu modal
             _check_stop_or_pause()
             upload_btn.first.click(force=True, timeout=5000)
             page.locator(picker_iframe_sel).first.wait_for(state="visible", timeout=12000)
+
+        try:
+            p_src = (page.locator(picker_iframe_sel).first.get_attribute("src") or "").lower()
+            if "accounts.google.com" in p_src or "servicelogin" in p_src:
+                raise GoogleLoginRequiredError(
+                    "Google Form ini mewajibkan Login Google (fitur Upload File). Eksekusi dihentikan otomatis — silakan login dulu di menu 'Login Google'."
+                )
+        except GoogleLoginRequiredError:
+            raise
+        except Exception:
+            pass
 
         picker = page.frame_locator(picker_iframe_sel).first
         jel_btn = picker.locator('button, div[role="button"]').filter(
@@ -1230,7 +1251,7 @@ def upload_and_verify_file(page, question_block, raw_val: str, file_abs_path: st
                             else:
                                 target_item.dblclick(timeout=4000)
                             time.sleep(0.35)
-                    except ExecutionStoppedError:
+                    except (ExecutionStoppedError, GoogleLoginRequiredError):
                         raise
                     except Exception:
                         pass
@@ -1775,34 +1796,52 @@ def try_clear_saved_draft(page) -> bool:
     return False
 
 
+_LOGIN_REQUIRED_RE = re.compile(
+    r"(login untuk melanjutkan|masuk untuk melanjutkan|sign in to continue|"
+    r"anda harus login|harus login untuk|must be signed in|"
+    r"anda memerlukan izin|you need permission)",
+    re.I,
+)
+
+
+def _page_requires_google_login(page) -> bool:
+    """Deteksi akurat apakah Google Form mewajibkan login Google (mengabaikan banner opsional 'simpan progres' di form publik)."""
+    cur_url = (page.url or "").lower()
+    if "accounts.google.com" in cur_url or "servicelogin" in cur_url:
+        return True
+    try:
+        dialogs = page.locator('div[role="dialog"], div[role="alertdialog"]')
+        for i in range(dialogs.count()):
+            dlg = dialogs.nth(i)
+            if dlg.is_visible() and _LOGIN_REQUIRED_RE.search(norm_text(dlg.inner_text())):
+                return True
+    except Exception:
+        pass
+    try:
+        if page.locator('div[role="listitem"]').count() == 0:
+            body_txt = norm_text(page.inner_text("body"))
+            if _LOGIN_REQUIRED_RE.search(body_txt):
+                return True
+    except Exception:
+        pass
+    return False
+
+
 def wait_for_form_or_login(page):
     for _ in range(40):
         _check_stop_or_pause()
+        if _page_requires_google_login(page):
+            return "login_required"
         try:
-            if page.locator('div[role="listitem"]').count() > 0 and "accounts.google.com" not in page.url:
+            if page.locator('div[role="listitem"]').count() > 0 and "accounts.google.com" not in (page.url or "").lower():
                 return "ready"
         except Exception:
             pass
-
-        try:
-            body_txt = norm_text(page.inner_text("body"))
-        except Exception:
-            body_txt = ""
-
-        if "accounts.google.com" in page.url or ("sign in" in body_txt and "google" in body_txt):
-            _sync_live_chrome(page, force=True, mode="exec")
-            for _ in range(240):
-                _check_stop_or_pause(page)
-                _sync_live_chrome(page, force=False, mode="exec")
-                time.sleep(0.45)
-                if "accounts.google.com" not in page.url and page.locator('div[role="listitem"]').count() > 0:
-                    _sync_live_chrome(page, force=True, mode="exec")
-                    return "ready"
-            return "login_timeout"
-
         _sync_live_chrome(page, force=False, mode="exec")
-        time.sleep(0.5)
+        time.sleep(0.4)
 
+    if _page_requires_google_login(page):
+        return "login_required"
     return "timeout"
 
 
@@ -1902,11 +1941,10 @@ def submit_via_playwright(
             _sync_live_chrome(page, force=True, mode="exec")
 
             state = wait_for_form_or_login(page)
-            if state == "login_timeout":
-                return (
-                    False,
-                    "Silakan selesaikan login akun Google di panel Live Chrome dashboard, lalu klik Jalankan lagi.",
-                    field_logs,
+            if state == "login_required":
+                raise GoogleLoginRequiredError(
+                    "Google Form ini mewajibkan Login Google, sedangkan Anda belum login. "
+                    "Eksekusi dihentikan otomatis — silakan login dulu di menu 'Login Google', lalu jalankan ulang."
                 )
             if state != "ready":
                 return (
@@ -1973,7 +2011,7 @@ def submit_via_playwright(
                         field_logs.append(
                             f"Slide {current_slide} | {entry_id} [{ftype}] ({excel_col}) -> {detail_fill}"
                         )
-                    except ExecutionStoppedError:
+                    except (ExecutionStoppedError, GoogleLoginRequiredError):
                         raise
                     except Exception as fe:
                         err_detail = (
@@ -2071,7 +2109,7 @@ def submit_via_playwright(
                 field_logs.append("Siap lanjut ke baris berikutnya")
 
             return True, "Terkirim & terkonfirmasi halaman sukses Google Form", field_logs
-        except ExecutionStoppedError:
+        except (ExecutionStoppedError, GoogleLoginRequiredError):
             keep_page_open = False
             raise
         except Exception as e:
@@ -2884,17 +2922,23 @@ def _run_all_impl():
                         cdp_browser = None
                         user_ctx = None
 
-                ok, detail_msg, f_logs = submit_via_playwright(
-                    view_url,
-                    row_mappings,
-                    row_map,
-                    max_slides=max_slides,
-                    playwright_instance=pw_ctx,
-                    cdp_browser=cdp_browser,
-                    is_last_row=(idx == total_df_rows - 1),
-                    foto_dir=ws["foto_dir"],
-                    browser_context=user_ctx,
-                )
+                try:
+                    ok, detail_msg, f_logs = submit_via_playwright(
+                        view_url,
+                        row_mappings,
+                        row_map,
+                        max_slides=max_slides,
+                        playwright_instance=pw_ctx,
+                        cdp_browser=cdp_browser,
+                        is_last_row=(idx == total_df_rows - 1),
+                        foto_dir=ws["foto_dir"],
+                        browser_context=user_ctx,
+                    )
+                except GoogleLoginRequiredError as gle:
+                    with rt["live_lock"]:
+                        rt["google_auth"]["logged_in"] = False
+                        rt["google_auth"]["email"] = ""
+                    return jsonify({"ok": False, "login_required": True, "error": str(gle)}), 400
                 if delay_sec > 0:
                     f_logs.append(f"Jeda antar baris diterapkan: {delay_sec:.1f} detik")
 
@@ -3436,6 +3480,17 @@ def _background_run_worker(
                         foto_dir=user_ws["foto_dir"],
                         browser_context=user_ctx,
                     )
+                except GoogleLoginRequiredError as gle:
+                    warn_msg = str(gle)
+                    rt["stop_event"].set()
+                    with rt["live_lock"]:
+                        rt["google_auth"]["logged_in"] = False
+                        rt["google_auth"]["email"] = ""
+                    with rt["job_lock"]:
+                        rt["job_state"]["login_required"] = True
+                        rt["job_state"]["error"] = warn_msg
+                    _append_job_log(f"[PERINGATAN] {warn_msg}", "log-err", rt=rt)
+                    break
                 except ExecutionStoppedError:
                     _append_job_log(f"[STOP] Eksekusi dihentikan pada Baris {row_num}.", "log-skip", rt=rt)
                     break
@@ -3632,6 +3687,7 @@ def api_run_start():
             "running": True,
             "paused": False,
             "stop_requested": False,
+            "login_required": False,
             "session_id": session_id,
             "template_name": template_name or "Manual",
             "started_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -3682,6 +3738,7 @@ def api_run_progress():
             "running": js["running"],
             "paused": js["paused"],
             "stop_requested": js["stop_requested"],
+            "login_required": bool(js.get("login_required", False)),
             "session_id": js["session_id"],
             "template_name": js["template_name"],
             "started_at": js["started_at"],

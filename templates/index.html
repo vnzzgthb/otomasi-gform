@@ -669,7 +669,7 @@
   <div class="modal" id="modalPrecheck">
     <div class="modal-card">
       <div class="modal-h">
-        <h3><i class="fas fa-shield-check" style="color:var(--primary)"></i> Hasil Validasi Pra-Eksekusi</h3>
+        <h3 id="precheckModalTitle"><i class="fas fa-shield-check" style="color:var(--primary)"></i> Hasil Validasi Pra-Eksekusi</h3>
         <button type="button" class="modal-x" onclick="closeModal('modalPrecheck')">&times;</button>
       </div>
       <div class="modal-b" id="precheckBody"></div>
@@ -1232,7 +1232,12 @@
         });
         html += `</ul>`;
         body.innerHTML = html;
-        document.getElementById("btnPrecheckRun").disabled = !data.ready;
+        document.getElementById("precheckModalTitle").innerHTML = `<i class="fas fa-shield-check" style="color:var(--primary)"></i> Hasil Validasi Pra-Eksekusi`;
+        const btnAct = document.getElementById("btnPrecheckRun");
+        btnAct.disabled = !data.ready;
+        btnAct.className = "btn btn-green btn-sm";
+        btnAct.innerHTML = `<i class="fas fa-play"></i> Jalankan Sekarang`;
+        btnAct.onclick = () => { closeModal("modalPrecheck"); startExecution(null); };
         openModal("modalPrecheck");
       } catch (e) {
         showPopup("Gagal menjalankan Pre-Check.", "err");
@@ -1455,6 +1460,29 @@
       }
     }
 
+    function showGoogleLoginRequiredWarning(errMsg) {
+      applyGoogleAuthUI(false, "");
+      document.getElementById("precheckModalTitle").innerHTML =
+        `<i class="fas fa-triangle-exclamation" style="color:var(--amber)"></i> Wajib Login Akun Google`;
+      document.getElementById("precheckBody").innerHTML = `
+        <ul class="check-list">
+          <li class="check-item err">
+            <i class="fas fa-lock"></i>
+            <span>${escapeHtml(errMsg || "Google Form ini mewajibkan Login Google, sedangkan Anda belum login. Eksekusi dihentikan otomatis.")}</span>
+          </li>
+          <li class="check-item warn">
+            <i class="fas fa-circle-info"></i>
+            <span>Formulir publik yang tidak butuh Login Google tetap berjalan otomatis; khusus formulir ini silakan login terlebih dahulu di menu <b>Login Google</b>.</span>
+          </li>
+        </ul>`;
+      const btnAct = document.getElementById("btnPrecheckRun");
+      btnAct.disabled = false;
+      btnAct.className = "btn btn-primary btn-sm";
+      btnAct.innerHTML = `<i class="fab fa-google"></i> Buka Login Google`;
+      btnAct.onclick = () => { closeModal("modalPrecheck"); switchView("google-login"); };
+      openModal("modalPrecheck");
+    }
+
     async function pollRunProgress() {
       if (pollTimer) clearTimeout(pollTimer);
       try {
@@ -1480,9 +1508,11 @@
         const pct = data.total > 0 ? Math.round((data.processed / data.total) * 100) : 0;
         document.getElementById("progBar").style.width = `${pct}%`;
         document.getElementById("progPct").textContent = `${pct}%`;
-        document.getElementById("progLabel").textContent = data.paused
-          ? `Dijeda (${data.processed}/${data.total})`
-          : (data.running ? `Baris ${data.current_row} (${data.processed}/${data.total})` : `Selesai (${data.processed}/${data.total})`);
+        document.getElementById("progLabel").textContent = data.login_required
+          ? `Dihentikan: Wajib Login Google`
+          : (data.paused
+            ? `Dijeda (${data.processed}/${data.total})`
+            : (data.running ? `Baris ${data.current_row} (${data.processed}/${data.total})` : `Selesai (${data.processed}/${data.total})`));
 
         const btnPause = document.getElementById("btnPause");
         btnPause.innerHTML = data.paused
@@ -1504,7 +1534,10 @@
           document.getElementById("btnRun").disabled = false;
           document.getElementById("btnRun").innerHTML = `<i class="fas fa-play"></i> Eksekusi Semua Baris`;
           updateSummary(excelRows.length || data.total, totOk, totFail, totSkip);
-          if (data.error) {
+          if (data.login_required) {
+            showPopup(data.error || "Formulir ini wajib Login Google — eksekusi dihentikan otomatis.", "err");
+            showGoogleLoginRequiredWarning(data.error);
+          } else if (data.error) {
             showPopup(data.error, "err");
           } else {
             showPopup(`Selesai: ${data.sukses} berhasil, ${data.gagal} gagal dari ${data.processed} baris.`, data.gagal ? "err" : "ok");
