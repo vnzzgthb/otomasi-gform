@@ -534,12 +534,11 @@
                       <th>Berhasil</th>
                       <th>Gagal</th>
                       <th>Lewati</th>
-                      <th>Screenshot Error</th>
                       <th>Aksi</th>
                     </tr>
                   </thead>
                   <tbody id="historyBody">
-                    <tr><td colspan="8" style="text-align:center;color:var(--muted);padding:24px;">Belum ada riwayat eksekusi.</td></tr>
+                    <tr><td colspan="7" style="text-align:center;color:var(--muted);padding:24px;">Belum ada riwayat eksekusi.</td></tr>
                   </tbody>
                 </table>
               </div>
@@ -550,24 +549,16 @@
               <div class="panel-top">
                 <div class="panel-title">
                   <i class="fas fa-gear" style="color:var(--primary)"></i>
-                  Pengaturan Diagnostik &amp; Multi-User
+                  Pengaturan &amp; Multi-User
                 </div>
               </div>
 
               <div class="settings-grid-2">
-                <!-- KOLOM KIRI: DIAGNOSTIK & SCREENSHOT -->
+                <!-- KOLOM KIRI: PENGATURAN EKSEKUSI -->
                 <div>
                   <h4 style="font-family:var(--font-display);font-size:15px;margin-bottom:10px;">
-                    <i class="fas fa-camera" style="color:var(--primary);margin-right:6px;"></i> Diagnostik &amp; Screenshot
+                    <i class="fas fa-sliders" style="color:var(--primary);margin-right:6px;"></i> Pengaturan Eksekusi
                   </h4>
-
-                  <div class="setting-row">
-                    <div class="sr-info">
-                      <h4>Screenshot Otomatis Saat Gagal</h4>
-                      <p>Simpan tangkapan layar halaman Google Form jika ada baris yang gagal.</p>
-                    </div>
-                    <input type="checkbox" class="row-cb" id="setScreenshotErr" checked />
-                  </div>
 
                   <div class="setting-row">
                     <div class="sr-info">
@@ -691,25 +682,6 @@
     </div>
   </div>
 
-  <!-- MODAL: SCREENSHOT ERROR VIEWER -->
-  <div class="modal" id="modalScreenshot">
-    <div class="modal-card wide">
-      <div class="modal-h">
-        <h3 id="ssModalTitle"><i class="fas fa-camera" style="color:var(--red)"></i> Screenshot Error</h3>
-        <button type="button" class="modal-x" onclick="closeModal('modalScreenshot')">&times;</button>
-      </div>
-      <div class="modal-b">
-        <img id="ssModalImg" class="ss-img" src="" alt="Screenshot Error" />
-      </div>
-      <div class="modal-f">
-        <a id="ssModalDownload" href="#" download class="btn btn-soft btn-sm">
-          <i class="fas fa-download"></i> Unduh PNG
-        </a>
-        <button type="button" class="btn btn-ghost btn-sm" onclick="closeModal('modalScreenshot')">Tutup</button>
-      </div>
-    </div>
-  </div>
-
   <!-- TOAST NOTIFICATION -->
   <div id="bottomPopup" class="toast" role="status" aria-live="polite">
     <i id="bottomPopupIcon" class="fas fa-circle-check"></i>
@@ -726,6 +698,7 @@
     let isRunning = false;
     let pollTimer = null;
     let lastLogIndex = 0;
+    let lastResultIndex = 0;
     let lastStatusByRow = {};
     let selectedRowSet = new Set();
     let currentUserRole = "admin";
@@ -1370,12 +1343,7 @@
           info = escapeHtml(st.detail || "");
           if (st.status === "BERHASIL") badge = `<span class="badge badge-ok">BERHASIL</span>`;
           else if (st.status === "LEWATI") badge = `<span class="badge badge-skip">LEWATI</span>`;
-          else {
-            badge = `<span class="badge badge-err">${escapeHtml(st.status)}</span>`;
-            if (st.screenshot) {
-              info += ` <button type="button" class="btn btn-soft btn-sm" style="padding:2px 8px;font-size:11px;margin-left:6px;" onclick="viewScreenshot('${escapeHtml(st.screenshot)}', 'Baris ${rowNum}')"><i class="fas fa-camera"></i> Lihat</button>`;
-            }
-          }
+          else badge = `<span class="badge badge-err">${escapeHtml(st.status)}</span>`;
         }
 
         let tds = `<td><input type="checkbox" class="row-cb row-item-cb" ${checkedAttr} onchange="toggleSingleRow(${rowNum}, this)" /></td><td>${rowNum}</td><td>${badge}</td><td>${info}</td>`;
@@ -1401,14 +1369,6 @@
         cntEl.textContent = failedRows.length;
         btnRetry.style.display = (!isRunning && failedRows.length > 0) ? "inline-flex" : "none";
       }
-    }
-
-    function viewScreenshot(filename, label) {
-      const url = `/api/screenshots/${encodeURIComponent(filename)}`;
-      document.getElementById("ssModalTitle").innerHTML = `<i class="fas fa-camera" style="color:var(--red)"></i> Screenshot Error — ${escapeHtml(label)}`;
-      document.getElementById("ssModalImg").src = url;
-      document.getElementById("ssModalDownload").href = url;
-      openModal("modalScreenshot");
     }
 
     function escapeHtml(str) {
@@ -1473,6 +1433,8 @@
 
         isRunning = true;
         lastLogIndex = 0;
+        lastResultIndex = 0;
+        if (!rowIndices) lastStatusByRow = {};
         document.getElementById("btnRun").disabled = true;
         document.getElementById("btnRun").innerHTML = `<i class="fas fa-spinner fa-spin"></i> Sedang Berjalan...`;
         document.getElementById("btnRetryFail").style.display = "none";
@@ -1496,18 +1458,22 @@
     async function pollRunProgress() {
       if (pollTimer) clearTimeout(pollTimer);
       try {
-        const res = await fetch(`/api/run-progress?since_log=${lastLogIndex}`);
+        const res = await fetch(`/api/run-progress?since_log=${lastLogIndex}&since_result=${lastResultIndex}`);
         const data = await res.json();
         if (!data.ok) return;
 
         (data.logs || []).forEach(l => appendLog(l.text, l.cls || "log-info"));
-        lastLogIndex = data.next_log_index || lastLogIndex;
+        lastLogIndex = data.next_log_index ?? lastLogIndex;
 
-        (data.results || []).forEach(r => {
+        const newResults = data.results || [];
+        newResults.forEach(r => {
           lastStatusByRow[r.baris] = r;
         });
+        if (typeof data.next_result_index === "number") {
+          lastResultIndex = data.next_result_index;
+        }
 
-        if (excelRows.length) {
+        if (excelRows.length && newResults.length > 0) {
           renderPreviewTable(excelRows, lastStatusByRow);
         }
 
@@ -1656,29 +1622,23 @@
         const data = await res.json();
         const list = data.history || [];
         if (!list.length) {
-          tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:24px;">Belum ada riwayat eksekusi.</td></tr>`;
+          tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:24px;">Belum ada riwayat eksekusi.</td></tr>`;
           return;
         }
-        tbody.innerHTML = list.map(h => {
-          const ssHtml = (h.screenshots && h.screenshots.length)
-            ? h.screenshots.slice(0, 3).map(s => `<button type="button" class="btn btn-soft btn-sm" style="padding:3px 8px;font-size:11px;margin:2px;" onclick="viewScreenshot('${escapeHtml(s.file)}', 'Baris ${s.baris}')"><i class="fas fa-camera"></i> B${s.baris}</button>`).join("")
-            : `<span style="color:var(--muted)">-</span>`;
-          return `<tr>
+        tbody.innerHTML = list.map(h => `<tr>
             <td>${escapeHtml(h.finished_at || h.started_at)}</td>
             <td><b>${escapeHtml(h.template_name)}</b>${h.stopped ? ' <span class="badge badge-skip">STOP</span>' : ''}</td>
             <td>${h.total}</td>
             <td><span class="badge badge-ok">${h.sukses}</span></td>
             <td><span class="badge badge-err">${h.gagal}</span></td>
             <td><span class="badge badge-skip">${h.lewat}</span></td>
-            <td>${ssHtml}</td>
             <td>
               <a href="/api/history/${encodeURIComponent(h.session_id)}/csv" class="btn btn-primary btn-sm" style="padding:4px 9px;font-size:11.5px;"><i class="fas fa-file-csv"></i> CSV</a>
               <button type="button" class="btn btn-danger btn-sm" style="padding:4px 9px;font-size:11.5px;" onclick="deleteHistory('${escapeHtml(h.session_id)}')"><i class="fas fa-trash-can"></i></button>
             </td>
-          </tr>`;
-        }).join("");
+          </tr>`).join("");
       } catch (e) {
-        tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--red);padding:20px;">Gagal memuat riwayat.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--red);padding:20px;">Gagal memuat riwayat.</td></tr>`;
       }
     }
 
@@ -1700,12 +1660,14 @@
         const data = await res.json();
         if (!data.ok) return;
         const s = data.settings || {};
-        document.getElementById("setScreenshotErr").checked = s.screenshot_on_error !== false;
         autoShowLiveOnRun = s.auto_show_live_on_run !== false;
-        const autoLiveEl = document.getElementById("setAutoShowLive");
-        if (autoLiveEl) autoLiveEl.checked = autoShowLiveOnRun;
-
         const isAdmin = !!data.is_admin;
+        const autoLiveEl = document.getElementById("setAutoShowLive");
+        if (autoLiveEl) {
+          autoLiveEl.checked = autoShowLiveOnRun;
+          autoLiveEl.disabled = !isAdmin;
+        }
+
         document.getElementById("btnSaveSettings").disabled = !isAdmin;
         document.getElementById("userMgmtSection").style.display = isAdmin ? "block" : "none";
       } catch (e) {}
@@ -2195,7 +2157,6 @@
 
     async function saveSettingsUI() {
       const payload = {
-        screenshot_on_error: document.getElementById("setScreenshotErr").checked,
         auto_show_live_on_run: document.getElementById("setAutoShowLive").checked,
       };
       const res = await fetch("/api/settings", {
@@ -2409,34 +2370,48 @@
 
     async function resumeActiveExecutionIfRunning() {
       try {
-        const res = await fetch("/api/run-progress?since_log=0");
+        const res = await fetch("/api/run-progress?since_log=0&since_result=0");
         if (!res.ok) return;
         const data = await res.json();
         if (data.ok && data.running) {
           isRunning = true;
           lastLogIndex = 0;
+          lastResultIndex = 0;
           document.getElementById("btnRun").disabled = true;
           document.getElementById("btnRun").innerHTML = `<i class="fas fa-spinner fa-spin"></i> Sedang Berjalan...`;
           document.getElementById("progBox").classList.add("show");
-          openLiveChromePanel({ autoFromExec: true, scroll: false });
+          if (autoShowLiveOnRun) {
+            openLiveChromePanel({ autoFromExec: true, scroll: false });
+          }
           pollRunProgress();
         }
       } catch (e) {}
     }
 
-    window.addEventListener("DOMContentLoaded", () => {
+    window.addEventListener("DOMContentLoaded", async () => {
       const savedTheme = localStorage.getItem(THEME_STORAGE_KEY) || "light";
       applyTheme(savedTheme);
       initLiveChromeInteractions();
       appendLog("[INFO] Siap digunakan. Layar Live Chrome CDP otomatis muncul saat eksekusi & dapat diklik/disentuh.", "log-info");
       checkAuthStatus();
-      loadSettingsUI();
       loadTemplatesFromServer();
       checkChromeStatus(false);
       checkGoogleAuthStatus(false, false);
+      await loadSettingsUI();
       resumeActiveExecutionIfRunning();
-      chromeStatusInterval = setInterval(() => checkChromeStatus(false), 8000);
-      googleAuthInterval = setInterval(() => checkGoogleAuthStatus(false, false), 5000);
+      chromeStatusInterval = setInterval(() => {
+        if (!document.hidden) checkChromeStatus(false);
+      }, 12000);
+      googleAuthInterval = setInterval(() => {
+        if (!document.hidden) checkGoogleAuthStatus(false, false);
+      }, 10000);
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) {
+          checkChromeStatus(false);
+          checkGoogleAuthStatus(false, false);
+          if (liveChromeOpen && !liveChromeMinimized) scheduleLiveChromePoll(50);
+        }
+      });
     });
   </script>
 </body>

@@ -41,6 +41,11 @@ echo "[DOCKER] Memulai Chromium CDP pada port ${CDP_PORT}..."
   --disable-default-apps \
   --mute-audio \
   --no-pings \
+  --disk-cache-size=16777216 \
+  --media-cache-size=1 \
+  --disable-breakpad \
+  --disable-domain-reliability \
+  --disable-client-side-phishing-detection \
   --num-raster-threads=1 \
   --disable-accelerated-2d-canvas \
   --disable-features=Translate,BackForwardCache,MediaRouter \

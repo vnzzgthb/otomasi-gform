@@ -1703,13 +1703,6 @@ input[type="checkbox"].row-cb {
 .check-item.warn { background: var(--amber-l); color: var(--amber); border: 1px solid var(--amber-b); }
 .check-item.ok { background: var(--green-l); color: var(--green); border: 1px solid var(--green-b); }
 
-.ss-img {
-  width: 100%;
-  border-radius: 12px;
-  border: 1px solid var(--border);
-  display: block;
-}
-
 /* ==========================================================================
    RESPONSIVE POLISH — LAPTOP, TABLET, MOBILE (HP)
    ========================================================================== */

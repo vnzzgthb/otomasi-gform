@@ -2,8 +2,8 @@ name: otomasi-gform
 
 services:
   otomasi-gform:
+    image: ${GFORM_IMAGE:-ghcr.io/vnzzgthb/otomasi-gform:latest}
     build: .
-    image: otomasi-gform:latest
     container_name: otomasi-gform
     restart: unless-stopped
     ports:
@@ -56,7 +56,7 @@ services:
             en_us: Template, user, pengaturan, dan riwayat sesi
         - container: /app/uploads
           description:
-            en_us: File Excel aktif, log CSV, dan screenshot error
+            en_us: File Excel aktif dan log CSV
         - container: /app/foto
           description:
             en_us: Folder foto/lampiran upload Google Form

@@ -8,7 +8,6 @@ import queue
 import re
 import secrets
 import shutil
-import sqlite3
 import subprocess
 import threading
 import time
@@ -494,9 +493,10 @@ def _sync_live_chrome(page=None, force: bool = False, mode: str = "exec", rt: di
         last_poll = ls["last_client_poll"]
 
     # 0 screenshot saat tidak ada klien menonton Live Chrome (hemat ~40-50% CPU di VPS/Armbian)
-    recently_polled = (now - last_poll) < 10.0
-    if not force and not recently_polled:
-        return
+    recently_polled = (now - last_poll) < 8.0
+    if not recently_polled and not did_act:
+        if mode == "exec" or not force:
+            return
 
     if mode == "exec" and rt["pause_event"].is_set():
         min_interval = 1.0
@@ -558,13 +558,11 @@ UPLOAD_FOLDER = os.path.join(BASE_DIR, "uploads")
 FOTO_FOLDER = os.path.join(BASE_DIR, "foto")
 PROFILE_FOLDER = os.path.join(BASE_DIR, "chrome_real_session")
 SESSIONS_DIR = os.path.join(UPLOAD_FOLDER, "sessions")
-SCREENSHOTS_DIR = os.path.join(UPLOAD_FOLDER, "screenshots")
 os.makedirs(DATA_DIR, exist_ok=True)
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 os.makedirs(FOTO_FOLDER, exist_ok=True)
 os.makedirs(PROFILE_FOLDER, exist_ok=True)
 os.makedirs(SESSIONS_DIR, exist_ok=True)
-os.makedirs(SCREENSHOTS_DIR, exist_ok=True)
 app.config["UPLOAD_FOLDER"] = UPLOAD_FOLDER
 
 TEMPLATE_FILE = os.path.join(DATA_DIR, "templates_gform.json")
@@ -593,12 +591,23 @@ DEFAULT_FORM_URL = ""
 DEFAULT_TEMPLATES = []
 
 
-def is_cdp_reachable() -> bool:
+_CDP_STATUS_CACHE = {"ts": 0.0, "ok": False}
+
+
+def is_cdp_reachable(use_cache: bool = True) -> bool:
+    now = time.time()
+    ttl = 2.0 if _CDP_STATUS_CACHE["ok"] else 0.4
+    if use_cache and (now - _CDP_STATUS_CACHE["ts"]) < ttl:
+        return _CDP_STATUS_CACHE["ok"]
+    ok = False
     try:
         with urllib.request.urlopen(f"{CDP_URL}/json/version", timeout=1.5) as resp:
-            return resp.status == 200
+            ok = resp.status == 200
     except Exception:
-        return False
+        ok = False
+    _CDP_STATUS_CACHE["ts"] = now
+    _CDP_STATUS_CACHE["ok"] = ok
+    return ok
 
 
 def find_chrome_exe() -> str:
@@ -627,7 +636,8 @@ def find_chrome_exe() -> str:
 
 def launch_or_restart_chrome_cdp(force_restart: bool = False) -> tuple[bool, str, str]:
     """Hidupkan atau restart Chrome/Chromium CDP pada CDP_PORT lintas OS (Windows/Linux/macOS/Docker)."""
-    if not force_restart and is_cdp_reachable():
+    _CDP_STATUS_CACHE["ts"] = 0.0
+    if not force_restart and is_cdp_reachable(use_cache=False):
         return True, f"Chrome CDP (Port {CDP_PORT}) sudah aktif.", find_chrome_exe()
 
     chrome_exe = find_chrome_exe()
@@ -672,6 +682,11 @@ def launch_or_restart_chrome_cdp(force_restart: bool = False) -> tuple[bool, str
         "--disable-default-apps",
         "--mute-audio",
         "--no-pings",
+        "--disk-cache-size=16777216",
+        "--media-cache-size=1",
+        "--disable-breakpad",
+        "--disable-domain-reliability",
+        "--disable-client-side-phishing-detection",
         "--num-raster-threads=1",
         "--disable-accelerated-2d-canvas",
         "--disable-features=Translate,BackForwardCache,MediaRouter",
@@ -731,7 +746,7 @@ def launch_or_restart_chrome_cdp(force_restart: bool = False) -> tuple[bool, str
     # Tunggu hingga 12 detik sampai port CDP merespons
     for _ in range(24):
         time.sleep(0.5)
-        if is_cdp_reachable():
+        if is_cdp_reachable(use_cache=False):
             if err_fp:
                 err_fp.close()
             return True, f"Chrome CDP (Port {CDP_PORT}) berhasil diaktifkan.", chrome_exe
@@ -789,7 +804,7 @@ def _safe_user_slug(username: str) -> str:
 
 
 def _get_user_workspace(username: str = None) -> dict:
-    """Ruang penyimpanan terpisah per akun (template, Excel, foto, riwayat, log, screenshot)."""
+    """Ruang penyimpanan terpisah per akun (template, Excel, foto, riwayat, log)."""
     uname = (username if username is not None else _current_username()).strip()
     if (not AUTH_ENABLED) or (not uname) or (uname.lower() == APP_USER.lower()):
         return {
@@ -799,15 +814,13 @@ def _get_user_workspace(username: str = None) -> dict:
             "foto_dir": FOTO_FOLDER,
             "history_file": HISTORY_FILE,
             "sessions_dir": SESSIONS_DIR,
-            "screenshots_dir": SCREENSHOTS_DIR,
             "log_csv_file": LOG_CSV_FILE,
         }
     u_root = os.path.join(DATA_DIR, "user_data", _safe_user_slug(uname))
     u_up = os.path.join(u_root, "uploads")
     u_foto = os.path.join(u_root, "foto")
     u_sess = os.path.join(u_up, "sessions")
-    u_ss = os.path.join(u_up, "screenshots")
-    for d in (u_root, u_up, u_foto, u_sess, u_ss):
+    for d in (u_root, u_up, u_foto, u_sess):
         os.makedirs(d, exist_ok=True)
     return {
         "username": uname,
@@ -816,7 +829,6 @@ def _get_user_workspace(username: str = None) -> dict:
         "foto_dir": u_foto,
         "history_file": os.path.join(u_root, "run_history.json"),
         "sessions_dir": u_sess,
-        "screenshots_dir": u_ss,
         "log_csv_file": os.path.join(u_up, "log_eksekusi.csv"),
     }
 
@@ -1802,7 +1814,6 @@ def submit_via_playwright(
     playwright_instance=None,
     cdp_browser=None,
     is_last_row: bool = False,
-    screenshot_path: str = "",
     foto_dir: str = None,
     browser_context=None,
 ):
@@ -1835,7 +1846,6 @@ def submit_via_playwright(
     def _run_with_playwright(pw):
         page = None
         keep_page_open = True  # Tetap buka tab form untuk baris berikutnya, kecuali is_last_row
-        succeeded = False
         try:
             field_logs.append("[DEBUG] Memulai koneksi ke Chrome CDP...")
             browser = cdp_browser or pw.chromium.connect_over_cdp(CDP_URL, timeout=6000)
@@ -2060,7 +2070,6 @@ def submit_via_playwright(
             else:
                 field_logs.append("Siap lanjut ke baris berikutnya")
 
-            succeeded = True
             return True, "Terkirim & terkonfirmasi halaman sukses Google Form", field_logs
         except ExecutionStoppedError:
             keep_page_open = False
@@ -2073,14 +2082,6 @@ def submit_via_playwright(
             # Saat exception: keep_page_open=False → finally akan close page
             return False, f"Playwright error: {err_msg}", field_logs
         finally:
-            # Ambil screenshot otomatis jika baris gagal dan halaman masih terbuka
-            if not succeeded and screenshot_path and page and not page.is_closed():
-                try:
-                    os.makedirs(os.path.dirname(screenshot_path), exist_ok=True)
-                    page.screenshot(path=screenshot_path, full_page=True)
-                    field_logs.append(f"Screenshot error tersimpan: {os.path.basename(screenshot_path)}")
-                except Exception:
-                    pass
             # Cleanup: tutup tab form hanya jika ada lebih dari 1 tab (agar Chrome CDP tidak ikut mati di Linux/Windows)
             if not keep_page_open and page and not page.is_closed():
                 _EXEC_TLS.page = None
@@ -2959,7 +2960,7 @@ def _run_all_impl():
             except Exception:
                 pass
 
-    append_csv_logs(results)
+    append_csv_logs(results, log_csv_file=ws["log_csv_file"])
 
     sukses_count = sum(1 for r in results if r["status"] == "BERHASIL")
     lewat_count = sum(1 for r in results if r["status"] == "LEWATI")
@@ -3119,7 +3120,7 @@ def api_precheck():
                 for m in valid_mappings:
                     if (m.get("field_type") or "").lower() == "file":
                         raw_f = row_map.get(m["excel_col"].strip(), "")
-                        if raw_f and not resolve_file_path(raw_f):
+                        if raw_f and not resolve_file_path(raw_f, foto_dir=ws["foto_dir"]):
                             missing_files.append(f"Baris {row_num}: '{raw_f}'")
 
             if selected_count == 0:
@@ -3288,7 +3289,7 @@ def api_delete_foto():
 
 
 # ==========================================================================
-# FITUR 2, 3, 6, 8, 9, 10: LIVE BACKGROUND RUNNER + PAUSE/STOP + RETRY + SCREENSHOT + HISTORY + NOTIFY
+# FITUR 2, 3, 6, 8, 9: LIVE BACKGROUND RUNNER + PAUSE/STOP + RETRY + HISTORY
 # ==========================================================================
 def _append_job_log(text: str, cls: str = "log-info", rt: dict = None):
     if rt is None:
@@ -3315,7 +3316,6 @@ def _background_run_worker(
     cdp_browser = None
     user_ctx = None
     results = []
-    screenshot_on_err = load_settings(SETTINGS_FILE).get("screenshot_on_error", True)
     _EXEC_TLS.rt = rt
 
     try:
@@ -3403,7 +3403,6 @@ def _background_run_worker(
                 for m in row_mappings
             )
 
-            screenshot_file = ""
             if all((v == "" or v == []) for v in payload.values()):
                 item_res = {
                     "waktu": waktu,
@@ -3414,7 +3413,6 @@ def _background_run_worker(
                     "http_code": "-",
                     "detail": "Baris kosong / semua field kosong",
                     "field_details": [],
-                    "screenshot": "",
                     "payload_ringkas": payload_ringkas,
                 }
             else:
@@ -3426,9 +3424,6 @@ def _background_run_worker(
                         cdp_browser = None
                         user_ctx = None
 
-                ss_name = f"err_{session_id}_row{row_num}.png"
-                ss_full = os.path.join(user_ws["screenshots_dir"], ss_name) if screenshot_on_err else ""
-
                 try:
                     ok, detail_msg, f_logs = submit_via_playwright(
                         view_url,
@@ -3438,15 +3433,12 @@ def _background_run_worker(
                         playwright_instance=pw_ctx,
                         cdp_browser=cdp_browser,
                         is_last_row=(pos == total_target - 1),
-                        screenshot_path=ss_full,
                         foto_dir=user_ws["foto_dir"],
                         browser_context=user_ctx,
                     )
                 except ExecutionStoppedError:
                     _append_job_log(f"[STOP] Eksekusi dihentikan pada Baris {row_num}.", "log-skip", rt=rt)
                     break
-                if not ok and ss_full and os.path.isfile(ss_full):
-                    screenshot_file = ss_name
                 if delay_sec > 0:
                     f_logs.append(f"Jeda antar baris diterapkan: {delay_sec:.1f} detik")
 
@@ -3459,7 +3451,6 @@ def _background_run_worker(
                     "http_code": "BROWSER",
                     "detail": detail_msg,
                     "field_details": f_logs,
-                    "screenshot": screenshot_file,
                     "payload_ringkas": payload_ringkas,
                 }
 
@@ -3539,10 +3530,6 @@ def _background_run_worker(
                 "gagal": gagal_c,
                 "lewat": lewat_c,
                 "stopped": rt["stop_event"].is_set(),
-                "screenshots": [
-                    {"baris": r["baris"], "file": r["screenshot"], "detail": r["detail"]}
-                    for r in results if r.get("screenshot")
-                ],
             }
             save_history_entry(user_ws["history_file"], user_ws["sessions_dir"], hist_entry, results)
 
@@ -3638,7 +3625,7 @@ def api_run_start():
         rt["live_state"]["mode"] = "exec"
         rt["live_state"]["url"] = view_url
         rt["live_state"]["error"] = ""
-        rt["live_state"]["last_client_poll"] = time.time()
+        rt["live_state"]["last_client_poll"] = 0.0
 
     with rt["job_lock"]:
         rt["job_state"].update({
@@ -3673,10 +3660,23 @@ def api_run_start():
 @app.route("/api/run-progress", methods=["GET"])
 def api_run_progress():
     rt = _get_user_runtime()
-    since_log = int(request.args.get("since_log", "0") or 0)
+    since_log = max(0, int(request.args.get("since_log", "0") or 0))
+    since_result = max(0, int(request.args.get("since_result", "0") or 0))
     with rt["job_lock"]:
         js = rt["job_state"]
         logs_slice = js["logs"][since_log:]
+        results_slice = [
+            {
+                "waktu": r.get("waktu", ""),
+                "baris": r.get("baris", 0),
+                "identitas": r.get("identitas", ""),
+                "mode": r.get("mode", ""),
+                "status": r.get("status", ""),
+                "http_code": r.get("http_code", ""),
+                "detail": r.get("detail", ""),
+            }
+            for r in js["results"][since_result:]
+        ]
         return jsonify({
             "ok": True,
             "running": js["running"],
@@ -3693,7 +3693,8 @@ def api_run_progress():
             "lewat": js["lewat"],
             "current_row": js["current_row"],
             "current_identitas": js["current_identitas"],
-            "results": list(js["results"]),
+            "results": results_slice,
+            "next_result_index": len(js["results"]),
             "logs": logs_slice,
             "next_log_index": len(js["logs"]),
             "error": js["error"],
@@ -3735,7 +3736,7 @@ def api_run_stop():
 
 
 # ==========================================================================
-# FITUR 8 & 10: RIWAYAT EKSEKUSI & SCREENSHOT ERROR
+# FITUR 8: RIWAYAT EKSEKUSI
 # ==========================================================================
 @app.route("/api/history", methods=["GET"])
 def api_get_history():
@@ -3772,20 +3773,8 @@ def api_delete_history():
     return jsonify({"ok": True, "history": filtered})
 
 
-@app.route("/api/screenshots/<path:filename>", methods=["GET"])
-def api_get_screenshot(filename):
-    ws = _get_user_workspace()
-    safe_name = os.path.basename(filename or "")
-    if not safe_name.endswith(".png"):
-        return "File tidak valid.", 400
-    full_path = os.path.join(ws["screenshots_dir"], safe_name)
-    if not os.path.isfile(full_path):
-        return "Screenshot tidak ditemukan.", 404
-    return send_file(full_path, mimetype="image/png")
-
-
 # ==========================================================================
-# FITUR 9: PENGATURAN SCREENSHOT & DIAGNOSTIK
+# FITUR 9: PENGATURAN EKSEKUSI
 # ==========================================================================
 @app.route("/api/settings", methods=["GET"])
 def api_get_settings():
@@ -3876,7 +3865,8 @@ def api_backup_export():
 
         ud_root = os.path.join(DATA_DIR, "user_data")
         if os.path.isdir(ud_root):
-            for root, _, files in os.walk(ud_root):
+            for root, dirs, files in os.walk(ud_root):
+                dirs[:] = [d for d in dirs if d != "screenshots"]
                 for fn in files:
                     if fn.startswith("."):
                         continue

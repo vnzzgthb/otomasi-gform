@@ -5,7 +5,6 @@ import os
 import re
 import threading
 from datetime import datetime, timedelta
-import requests
 from werkzeug.security import generate_password_hash, check_password_hash
 
 # Pemetaan tipe pertanyaan internal Google Form (FB_PUBLIC_LOAD_DATA_) -> field_type app
@@ -310,10 +309,9 @@ def delete_user(users_file: str, username: str) -> tuple[bool, str]:
 
 
 # ==========================================================================
-# SETTINGS (DIAGNOSTIK & SCREENSHOT)
+# SETTINGS (EKSEKUSI & LIVE CHROME)
 # ==========================================================================
 DEFAULT_SETTINGS = {
-    "screenshot_on_error": True,
     "auto_show_live_on_run": True,
 }
 
@@ -365,7 +363,7 @@ def save_history_entry(history_file: str, sessions_dir: str, entry: dict, result
     os.makedirs(sessions_dir, exist_ok=True)
     sid = entry["session_id"]
     csv_path = os.path.join(sessions_dir, f"log_{sid}.csv")
-    fieldnames = ["waktu", "baris", "identitas", "mode", "status", "http_code", "detail", "screenshot", "payload_ringkas"]
+    fieldnames = ["waktu", "baris", "identitas", "mode", "status", "http_code", "detail", "payload_ringkas"]
     try:
         with open(csv_path, "w", newline="", encoding="utf-8-sig") as f:
             writer = csv.DictWriter(f, fieldnames=fieldnames)

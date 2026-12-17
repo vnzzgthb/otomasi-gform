@@ -39,7 +39,7 @@ if not exist ".venv\Scripts\python.exe" (
 
 echo [2/4] Menginstall library Python dari requirements.txt...
 ".venv\Scripts\python.exe" -m pip install --upgrade pip
-".venv\Scripts\python.exe" -m pip install -r requirements.txt
+".venv\Scripts\python.exe" -m pip install --prefer-binary -r requirements.txt
 if errorlevel 1 (
     echo [ERROR] Gagal menginstall dependencies Python.
     pause
@@ -66,8 +66,7 @@ if not exist "chrome_real_session" mkdir chrome_real_session
 
 if not exist ".env" if exist ".env.example" (
     copy /Y ".env.example" ".env" >nul
-    for /f %%S in ('".venv\Scripts\python.exe" -c "import secrets; print(secrets.token_hex(32))"') do set "GEN_SECRET=%%S"
-    echo SECRET_KEY=!GEN_SECRET!>> .env
+    ".venv\Scripts\python.exe" -c "import secrets, re; p='.env'; s=open(p,encoding='utf-8').read(); k='SECRET_KEY='+secrets.token_hex(32); s=re.sub(r'^#\s*SECRET_KEY=.*$', k, s, count=1, flags=re.M) if re.search(r'^#\s*SECRET_KEY=', s, re.M) else s.rstrip()+'\n'+k+'\n'; open(p,'w',encoding='utf-8').write(s)"
     echo       File .env dibuat otomatis dengan SECRET_KEY acak.
     echo       [PENTING] Ubah APP_USER ^& APP_PASS di file .env sebelum dipakai publik!
 )

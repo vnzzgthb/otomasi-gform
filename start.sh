@@ -47,6 +47,10 @@ if [ -z "$CHROME_BIN" ] && [ -d "$HOME/.cache/ms-playwright" ]; then
 fi
 
 CHROME_PID=""
+HAD_GUI_DISPLAY=0
+if [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; then
+  HAD_GUI_DISPLAY=1
+fi
 cleanup() {
   if [ -n "$CHROME_PID" ] && kill -0 "$CHROME_PID" 2>/dev/null; then
     kill "$CHROME_PID" 2>/dev/null || true
@@ -72,6 +76,11 @@ if [ -n "$CHROME_BIN" ]; then
     "--disable-default-apps"
     "--mute-audio"
     "--no-pings"
+    "--disk-cache-size=16777216"
+    "--media-cache-size=1"
+    "--disable-breakpad"
+    "--disable-domain-reliability"
+    "--disable-client-side-phishing-detection"
     "--num-raster-threads=1"
     "--disable-accelerated-2d-canvas"
     "--disable-features=Translate,BackForwardCache,MediaRouter"
@@ -110,8 +119,12 @@ else
   echo "             Atau set CHROME_PATH di file .env."
 fi
 
-echo "[2/3] Menjalankan server Flask di http://${HOST}:${PORT} ..."
-HOST="$HOST" PORT="$PORT" CDP_PORT="$CDP_PORT" "$PYTHON_BIN" app.py &
+echo "[2/3] Menjalankan server aplikasi di http://${HOST}:${PORT} ..."
+if [ -x ".venv/bin/gunicorn" ]; then
+  HOST="$HOST" PORT="$PORT" CDP_PORT="$CDP_PORT" .venv/bin/gunicorn --bind "${HOST}:${PORT}" --workers 1 --threads 8 --timeout 600 app:app &
+else
+  HOST="$HOST" PORT="$PORT" CDP_PORT="$CDP_PORT" "$PYTHON_BIN" app.py &
+fi
 FLASK_PID=$!
 
 for _ in $(seq 1 15); do
@@ -119,7 +132,7 @@ for _ in $(seq 1 15); do
     echo "[3/3] Server siap di http://${HOST}:${PORT}"
     if [ "$(uname -s)" = "Darwin" ] && [ -n "$CHROME_BIN" ]; then
       open "http://127.0.0.1:${PORT}" >/dev/null 2>&1 || true
-    elif [ "$(uname -s)" = "Linux" ] && [ -n "${DISPLAY:-}" ] && command -v xdg-open >/dev/null 2>&1; then
+    elif [ "$(uname -s)" = "Linux" ] && [ "$HAD_GUI_DISPLAY" -eq 1 ] && command -v xdg-open >/dev/null 2>&1; then
       xdg-open "http://127.0.0.1:${PORT}" >/dev/null 2>&1 || true
     fi
     break

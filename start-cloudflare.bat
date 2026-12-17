@@ -16,12 +16,14 @@ set "PORT=5000"
 set "CDP_PORT=9222"
 set "CLOUDFLARE_TUNNEL_TOKEN="
 if exist ".env" (
-  for /f "usebackq tokens=1,* delims==" %%A in (".env") do (
+  for /f "usebackq eol=# tokens=1,* delims==" %%A in (".env") do (
     set "KEY=%%A"
     set "VAL=%%B"
-    if /i "!KEY!"=="PORT" set "PORT=!VAL!"
-    if /i "!KEY!"=="CDP_PORT" set "CDP_PORT=!VAL!"
-    if /i "!KEY!"=="CLOUDFLARE_TUNNEL_TOKEN" set "CLOUDFLARE_TUNNEL_TOKEN=!VAL!"
+    for /f "tokens=1 delims=#" %%C in ("!VAL!") do set "VAL=%%C"
+    for /f "tokens=* delims= " %%D in ("!VAL!") do set "VAL=%%D"
+    if /i "!KEY!"=="PORT" set "PORT=!VAL: =!"
+    if /i "!KEY!"=="CDP_PORT" set "CDP_PORT=!VAL: =!"
+    if /i "!KEY!"=="CLOUDFLARE_TUNNEL_TOKEN" set "CLOUDFLARE_TUNNEL_TOKEN=!VAL: =!"
   )
 )
 
@@ -49,10 +51,16 @@ if exist "C:\Program Files\Google\Chrome\Application\chrome.exe" (
 )
 
 echo [1/3] Menyiapkan Google Chrome CDP di port !CDP_PORT!...
-if defined CHROME_EXE (
-  start "" "!CHROME_EXE!" --remote-debugging-port=!CDP_PORT! --remote-allow-origins=* --user-data-dir="%~dp0chrome_real_session" --no-first-run --no-default-browser-check "about:blank"
+netstat -ano | findstr ":!CDP_PORT! " | findstr "LISTENING" >nul
+if errorlevel 1 (
+  if defined CHROME_EXE (
+    start "" "!CHROME_EXE!" --remote-debugging-port=!CDP_PORT! --remote-allow-origins=* --user-data-dir="%~dp0chrome_real_session" --no-first-run --no-default-browser-check --disable-extensions --disable-sync --disable-translate --disable-background-networking --mute-audio --no-pings --disk-cache-size=16777216 --media-cache-size=1 --disable-breakpad --disable-domain-reliability --disable-client-side-phishing-detection --num-raster-threads=1 --disable-accelerated-2d-canvas --disable-features=Translate,BackForwardCache,MediaRouter --window-size=1024,640 "about:blank"
+    timeout /t 2 /nobreak >nul
+  ) else (
+    echo [WARN] Google Chrome tidak ditemukan di path default.
+  )
 ) else (
-  echo [WARN] Google Chrome tidak ditemukan di path default.
+  echo       Chrome CDP port !CDP_PORT! sudah aktif.
 )
 
 echo [2/3] Menjalankan server Otomasi GForm di port !PORT!...

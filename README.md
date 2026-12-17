@@ -14,7 +14,7 @@ Aplikasi web modern berbasis **Flask + Playwright (Chrome CDP)** untuk mengotoma
   - Otomatis tampil di **Dashboard** saat eksekusi berjalan (dapat diatur di menu Pengaturan).
   - Berjalan **100% melalui port `5000`** — tidak butuh port tambahan (VNC/6080) sehingga langsung cocok dengan **CasaOS** maupun **Cloudflare Tunnel**.
 - **Menu Khusus `Login Google` di Sidebar Kiri:** Dilengkapi indikator status real-time (**`Login`** / **`Belum`**) agar sesi Google selalu siap sebelum mengisi form.
-- **Kontrol Eksekusi & Keamanan:** Progress real-time, **Jeda**, **Berhenti**, **Ulangi Gagal**, **Pilih Rentang Baris**, **Pre-Check**, **Galeri Foto**, **Riwayat Sesi + CSV**, **Screenshot Error**, **Multi-User (Admin & Operator tanpa batas dengan masa berlaku bebas dalam hari atau Lifetime + otomatis terhapus saat habis)**, login ID/Password (`AUTH_ENABLED=true`), revokasi sesi saat logout, HTTP Security Headers, dan `ProxyFix`.
+- **Kontrol Eksekusi & Keamanan:** Progress real-time, **Jeda**, **Berhenti**, **Ulangi Gagal**, **Pilih Rentang Baris**, **Pre-Check**, **Galeri Foto**, **Riwayat Sesi + CSV**, **Multi-User (Admin & Operator tanpa batas dengan masa berlaku bebas dalam hari atau Lifetime + otomatis terhapus saat habis)**, login ID/Password (`AUTH_ENABLED=true`), anti account-sharing (1 operator = 1 perangkat), timeout sesi otomatis, backup/restore `.zip`, revokasi sesi saat logout, HTTP Security Headers, dan `ProxyFix`.
 
 ---
 
@@ -24,7 +24,7 @@ Aplikasi web modern berbasis **Flask + Playwright (Chrome CDP)** untuk mengotoma
 | :--- | :--- | :--- | :--- |
 | PC / Laptop Windows | `install.bat` + `run.bat` | 2 GB | Cloudflare Tunnel (`start-cloudflare.bat`) |
 | Linux / Armbian / STB / macOS | `./install.sh` | 1–2 GB | Cloudflare Tunnel (systemd auto-start) |
-| Docker / CasaOS | `docker compose up -d --build` | 2 GB | Cloudflare Tunnel (`--profile cloudflare`) atau domain CasaOS |
+| Docker / CasaOS | `docker compose up -d` | 2 GB | Cloudflare Tunnel (`--profile cloudflare`) atau domain CasaOS |
 | VPS Docker + Traefik | `./install-docker-traefik.sh` | 2 GB + Swap 2 GB | HTTPS domain via Traefik (opsional + Cloudflare) |
 
 > Semua cara memakai **1 port (`5000`)**, jadi **Cloudflare Tunnel selalu bisa dipakai sebagai alternatif akses publik** di semua tempat install (Windows, Linux, Docker, CasaOS, maupun VPS Traefik).
@@ -101,26 +101,23 @@ cd ~/otomasi-gform
 
 Docker sudah menyertakan **Python 3.12 + Chromium + Xvfb (1024×640) + Gunicorn**, ikon aplikasi (`static/icon.svg`), dan metadata **`x-casaos`** lengkap (`port_map: 5000`, `scheme: http`, `index: /`) sehingga logo muncul dan klik aplikasi langsung membuka Dashboard tanpa pesan *"Web aplikasi tidak tersedia"*.
 
-### Cara A: Install via Docker Compose (CLI / SSH — Termasuk Armbian & CasaOS)
+### Cara A: Install Cepat via Docker Compose (Tanpa Build Lokal — Unduh Image GHCR)
 ```bash
 git clone https://github.com/vnzzgthb/otomasi-gform.git
 cd otomasi-gform
 cp .env.example .env
-nano .env   # Ubah APP_USER, APP_PASS, dan SECRET_KEY
-docker compose up -d --build
+nano .env   # Ubah APP_USER dan APP_PASS (SECRET_KEY otomatis dibuat jika kosong)
+docker compose pull
+docker compose up -d
 ```
-*(Dengan Cloudflare Tunnel sekaligus: `docker compose --profile cloudflare up -d --build`)*
+*(Dengan Cloudflare Tunnel sekaligus: `docker compose --profile cloudflare up -d`. Jika ingin build manual dari source lokal, tambahkan `--build`.)*
 
-### Cara B: Agar Logo Muncul & Klik Aplikasi di CasaOS Langsung Terbuka (Anti "Web aplikasi tidak tersedia")
+### Cara B: Import Langsung di CasaOS Web UI (Otomatis Ada Logo & Web UI, Tanpa SSH Build!)
 > **Penting untuk pengguna CasaOS:** Jika Anda menjalankan `docker compose up -d` lewat SSH/terminal, CasaOS menandai container sebagai *Legacy/Unmanaged* sehingga belum tahu port Web UI-nya (muncul *"Web aplikasi tidak tersedia"*). Agar icon & klik langsung berfungsi 100% di CasaOS, pilih salah satu dari 2 cara berikut:
 
-1. **Cara Terbaik (Import Compose di CasaOS Web UI — Otomatis Ada Logo & Web UI):**
-   - Build image terlebih dahulu sekali via SSH:
-     ```bash
-     cd ~/otomasi-gform && docker compose build
-     ```
+1. **Cara Terbaik (Import Compose di CasaOS Web UI — 1x Klik Tanpa Build):**
    - Buka **CasaOS Web UI** -> klik **`+`** -> **Install a customized app** -> klik tombol **Import** (ikon panah atas di kanan atas).
-   - Tempel isi file **`docker-compose.yml`** (hapus baris `build: .` saat import di CasaOS Web UI karena image `otomasi-gform:latest` sudah selesai di-build, lalu sesuaikan volume misal `/DATA/AppData/otomasi-gform/data:/app/data`).
+   - Tempel langsung isi file **`docker-compose.yml`** (otomatis menarik image multi-arch `ghcr.io/vnzzgthb/otomasi-gform:latest`, sesuaikan volume ke `/DATA/AppData/otomasi-gform/...` bila diinginkan, lalu ubah `APP_PASS`).
    - Klik **Submit** -> Logo **Otomasi GForm** langsung muncul di dashboard CasaOS dan saat diklik langsung membuka `http://<IP-CASAOS>:5000/`!
 2. **Cara Cepat (Jika Container Sudah Jalan via CLI atau Pakai Domain Cloudflare):**
    - Di CasaOS Web UI, klik titik tiga (**⋮**) pada container `otomasi-gform` -> **Settings**:
@@ -182,7 +179,8 @@ docker compose --profile cloudflare up -d --no-build
 ```bash
 cd ~/otomasi-gform
 git checkout -- . && git pull origin main
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 ```
 
 ### Uninstall Docker / CasaOS
@@ -225,7 +223,7 @@ Semua fitur (Dashboard, Login Google, Live Chrome interaktif, Upload Foto) berja
 5. Jalankan:
    - **Linux/Armbian (Auto-start):** `./install.sh`
    - **Windows:** `start-cloudflare.bat`
-   - **Docker:** `docker compose --profile cloudflare up -d --build`
+   - **Docker:** `docker compose --profile cloudflare up -d`
 
 ---
 
