@@ -305,7 +305,7 @@ def _create_isolated_context(browser, rt: dict, block_heavy_media: bool = False)
         try:
             ctx.route(
                 "**/*",
-                lambda route: route.abort() if route.request.resource_type in ("media", "font") else route.continue_(),
+                lambda route: route.abort() if route.request.resource_type == "media" else route.continue_(),
             )
         except Exception:
             pass
