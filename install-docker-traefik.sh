@@ -18,15 +18,40 @@ run_as_root() {
   fi
 }
 
-# Helper untuk menulis/update key=value di .env
+# Helper aman membaca & menulis .env (tahan spasi, karakter khusus !&$|, komentar inline, dan CRLF Windows)
+load_env_safe() {
+  [ -f ".env" ] || return 0
+  local line k v
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    case "$line" in ""|[[:space:]]*\#*) continue ;; esac
+    case "$line" in *=*) ;; *) continue ;; esac
+    k="${line%%=*}"
+    v="${line#*=}"
+    k="$(printf '%s' "$k" | tr -d '[:space:]')"
+    v="${v#"${v%%[![:space:]]*}"}"
+    case "$v" in
+      \"*\") v="${v#\"}"; v="${v%\"}" ;;
+      \'*\') v="${v#\'}"; v="${v%\'}" ;;
+      *) v="${v%% #*}"; v="${v%"${v##*[![:space:]]}"}" ;;
+    esac
+    case "$k" in
+      [A-Za-z_][A-Za-z0-9_]*) export "$k=$v" ;;
+    esac
+  done < .env
+}
+
 set_env_var() {
   local key="$1"
   local val="$2"
-  if grep -q "^${key}=" .env 2>/dev/null; then
-    sed -i.bak "s|^${key}=.*|${key}=${val}|" .env && rm -f .env.bak
+  local tmp_env=".env.tmp.$$"
+  if [ -f ".env" ]; then
+    grep -v "^${key}=" .env > "$tmp_env" 2>/dev/null || true
   else
-    echo "${key}=${val}" >> .env
+    : > "$tmp_env"
   fi
+  printf '%s=%s\n' "$key" "$val" >> "$tmp_env"
+  mv "$tmp_env" .env
 }
 
 # 1. Pastikan curl tersedia & install Docker + Compose plugin jika belum ada
@@ -73,26 +98,25 @@ if [ ! -f ".env" ] && [ -f ".env.example" ]; then
 fi
 touch .env
 
-set -a
-# shellcheck disable=SC1091
-. ./.env
-set +a
+load_env_safe
 
 # Input interaktif jika belum diisi di .env
 if [ -z "${TRAEFIK_DOMAIN:-}" ]; then
-  read -r -p "Masukkan Domain aplikasi (contoh: gform.domainanda.com): " TRAEFIK_DOMAIN
-  TRAEFIK_DOMAIN="$(printf '%s' "$TRAEFIK_DOMAIN" | tr -d '[:space:]')"
+  read -r -p "Masukkan Domain aplikasi (contoh: gform.domainanda.com): " TRAEFIK_DOMAIN || true
+  TRAEFIK_DOMAIN="$(printf '%s' "$TRAEFIK_DOMAIN" | sed -E 's|^https?://||; s|/.*$||' | tr -d '[:space:]')"
   if [ -z "$TRAEFIK_DOMAIN" ]; then
-    echo "[ERROR] Domain wajib diisi untuk routing HTTPS Traefik."
+    echo "[ERROR] Domain wajib diisi untuk routing HTTPS Traefik (isi TRAEFIK_DOMAIN di .env jika menjalankan via nohup)."
     exit 1
   fi
   set_env_var "TRAEFIK_DOMAIN" "$TRAEFIK_DOMAIN"
+  export TRAEFIK_DOMAIN
 fi
 
 if [ "${APP_PASS:-gform123}" = "gform123" ]; then
-  read -r -p "Password Admin baru [Enter untuk biarkan default 'gform123']: " INPUT_PASS
-  if [ -n "$INPUT_PASS" ]; then
+  read -r -p "Password Admin baru [Enter untuk biarkan default 'gform123']: " INPUT_PASS || true
+  if [ -n "${INPUT_PASS:-}" ]; then
     set_env_var "APP_PASS" "$INPUT_PASS"
+    export APP_PASS="$INPUT_PASS"
   fi
 fi
 
@@ -106,20 +130,40 @@ if [ -n "$EXISTING_TRAEFIK" ]; then
     DETECTED_NET="$($DOCKER_CMD inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$EXISTING_TRAEFIK" 2>/dev/null | awk '{print $1}' || true)"
     TRAEFIK_NETWORK="${DETECTED_NET:-traefik}"
     set_env_var "TRAEFIK_NETWORK" "$TRAEFIK_NETWORK"
+    export TRAEFIK_NETWORK
   fi
-  echo "      Menggunakan Docker network Traefik: ${TRAEFIK_NETWORK}"
+  TRAEFIK_ARGS="$($DOCKER_CMD inspect -f '{{range .Args}}{{println .}}{{end}}' "$EXISTING_TRAEFIK" 2>/dev/null || true)"
+  if [ -z "${TRAEFIK_CERT_RESOLVER:-}" ] && [ -n "$TRAEFIK_ARGS" ]; then
+    DETECTED_RESOLVER="$(printf '%s\n' "$TRAEFIK_ARGS" | sed -nE 's/^--certificatesresolvers\.([^.=]+)\..*/\1/p' | head -n 1 || true)"
+    if [ -n "$DETECTED_RESOLVER" ]; then
+      TRAEFIK_CERT_RESOLVER="$DETECTED_RESOLVER"
+      set_env_var "TRAEFIK_CERT_RESOLVER" "$TRAEFIK_CERT_RESOLVER"
+      export TRAEFIK_CERT_RESOLVER
+    fi
+  fi
+  if [ -z "${TRAEFIK_ENTRYPOINT:-}" ] && [ -n "$TRAEFIK_ARGS" ]; then
+    DETECTED_EP="$(printf '%s\n' "$TRAEFIK_ARGS" | sed -nE 's/^--entrypoints\.([^.=]+)\.address=.*:443.*/\1/p' | head -n 1 || true)"
+    if [ -n "$DETECTED_EP" ]; then
+      TRAEFIK_ENTRYPOINT="$DETECTED_EP"
+      set_env_var "TRAEFIK_ENTRYPOINT" "$TRAEFIK_ENTRYPOINT"
+      export TRAEFIK_ENTRYPOINT
+    fi
+  fi
+  echo "      Menggunakan Docker network Traefik: ${TRAEFIK_NETWORK} (entrypoint: ${TRAEFIK_ENTRYPOINT:-websecure}, certresolver: ${TRAEFIK_CERT_RESOLVER:-letsencrypt})"
 else
   echo "      Traefik belum ditemukan -> menginstall Traefik v3 + Auto SSL (Let's Encrypt)..."
   TRAEFIK_NETWORK="${TRAEFIK_NETWORK:-traefik}"
   set_env_var "TRAEFIK_NETWORK" "$TRAEFIK_NETWORK"
+  export TRAEFIK_NETWORK
 
   if [ -z "${TRAEFIK_ACME_EMAIL:-}" ]; then
-    read -r -p "Masukkan Email untuk sertifikat SSL Let's Encrypt: " TRAEFIK_ACME_EMAIL
-    TRAEFIK_ACME_EMAIL="$(printf '%s' "$TRAEFIK_ACME_EMAIL" | tr -d '[:space:]')"
+    read -r -p "Masukkan Email untuk sertifikat SSL Let's Encrypt: " TRAEFIK_ACME_EMAIL || true
+    TRAEFIK_ACME_EMAIL="$(printf '%s' "${TRAEFIK_ACME_EMAIL:-}" | tr -d '[:space:]')"
     if [ -z "$TRAEFIK_ACME_EMAIL" ]; then
       TRAEFIK_ACME_EMAIL="admin@${TRAEFIK_DOMAIN}"
     fi
     set_env_var "TRAEFIK_ACME_EMAIL" "$TRAEFIK_ACME_EMAIL"
+    export TRAEFIK_ACME_EMAIL
   fi
 
   $DOCKER_CMD network inspect "$TRAEFIK_NETWORK" >/dev/null 2>&1 || $DOCKER_CMD network create "$TRAEFIK_NETWORK" >/dev/null

@@ -39,7 +39,9 @@ echo "[4/4] Data pribadi (folder data/, uploads/, foto/, chrome_real_session/, .
 read -r -p "Hapus juga seluruh data pribadi & sesi login? (y/N): " CONFIRM
 case "$CONFIRM" in
   y|Y)
-    rm -rf data uploads/* foto/* chrome_real_session .env templates_gform.json users.json settings.json run_history.json
+    rm -rf data user_data chrome_real_session .env .secret_key docker-compose.override.yml templates_gform.json users.json settings.json run_history.json
+    find uploads -mindepth 1 ! -name '.gitkeep' -exec rm -rf {} + 2>/dev/null || true
+    find foto -mindepth 1 ! -name '.gitkeep' -exec rm -rf {} + 2>/dev/null || true
     echo "      Seluruh data pribadi & sesi login dihapus."
     ;;
   *)

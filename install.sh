@@ -118,13 +118,29 @@ fi
 
 chmod +x install.sh install-docker-traefik.sh start.sh start-cloudflare.sh uninstall.sh docker-entrypoint.sh 2>/dev/null || true
 
-# Muat konfigurasi .env untuk mengecek AUTOSTART_APP & AUTOSTART_CLOUDFLARE
-if [ -f ".env" ]; then
-  set -a
-  # shellcheck disable=SC1091
-  . ./.env
-  set +a
-fi
+# Muat konfigurasi .env dengan aman (tahan spasi, simbol, komentar inline, & CRLF)
+load_env_safe() {
+  [ -f ".env" ] || return 0
+  local line k v
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    case "$line" in ""|[[:space:]]*\#*) continue ;; esac
+    case "$line" in *=*) ;; *) continue ;; esac
+    k="${line%%=*}"
+    v="${line#*=}"
+    k="$(printf '%s' "$k" | tr -d '[:space:]')"
+    v="${v#"${v%%[![:space:]]*}"}"
+    case "$v" in
+      \"*\") v="${v#\"}"; v="${v%\"}" ;;
+      \'*\') v="${v#\'}"; v="${v%\'}" ;;
+      *) v="${v%% #*}"; v="${v%"${v##*[![:space:]]}"}" ;;
+    esac
+    case "$k" in
+      [A-Za-z_][A-Za-z0-9_]*) export "$k=$v" ;;
+    esac
+  done < .env
+}
+load_env_safe
 
 is_true() {
   case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in
@@ -212,7 +228,7 @@ User=${SERVICE_USER}
 Group=${SERVICE_GROUP}
 WorkingDirectory=${APP_DIR}
 EnvironmentFile=${APP_DIR}/.env
-ExecStart=/bin/bash -c 'exec ${CF_BIN} tunnel --no-autoupdate run --token "\$CLOUDFLARE_TUNNEL_TOKEN"'
+ExecStart=/bin/bash -c 'exec ${CF_BIN} tunnel --no-autoupdate run --token "\$\$CLOUDFLARE_TUNNEL_TOKEN"'
 Restart=always
 RestartSec=5
 StandardOutput=append:${APP_DIR}/cloudflare.log

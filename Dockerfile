@@ -26,8 +26,8 @@ RUN pip install --no-cache-dir --prefer-binary -r requirements.txt "gunicorn>=22
 COPY . .
 
 # Normalisasi line-ending LF & siapkan direktori runtime
-RUN sed -i 's/\r$//' /app/docker-entrypoint.sh /app/start.sh /app/install.sh /app/start-cloudflare.sh 2>/dev/null || true \
-    && chmod +x /app/docker-entrypoint.sh /app/start.sh /app/install.sh /app/start-cloudflare.sh \
+RUN sed -i 's/\r$//' /app/*.sh 2>/dev/null || true \
+    && chmod +x /app/*.sh \
     && mkdir -p /app/data /app/uploads /app/foto /app/chrome_real_session
 
 ENV HOST=0.0.0.0 \

@@ -8,12 +8,28 @@ if [ ! -f ".env" ] && [ -f ".env.example" ]; then
   cp .env.example .env
 fi
 
-if [ -f ".env" ]; then
-  set -a
-  # shellcheck disable=SC1091
-  . ./.env
-  set +a
-fi
+load_env_safe() {
+  [ -f ".env" ] || return 0
+  local line k v
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    case "$line" in ""|[[:space:]]*\#*) continue ;; esac
+    case "$line" in *=*) ;; *) continue ;; esac
+    k="${line%%=*}"
+    v="${line#*=}"
+    k="$(printf '%s' "$k" | tr -d '[:space:]')"
+    v="${v#"${v%%[![:space:]]*}"}"
+    case "$v" in
+      \"*\") v="${v#\"}"; v="${v%\"}" ;;
+      \'*\') v="${v#\'}"; v="${v%\'}" ;;
+      *) v="${v%% #*}"; v="${v%"${v##*[![:space:]]}"}" ;;
+    esac
+    case "$k" in
+      [A-Za-z_][A-Za-z0-9_]*) export "$k=$v" ;;
+    esac
+  done < .env
+}
+load_env_safe
 
 PORT="${PORT:-5000}"
 CDP_PORT="${CDP_PORT:-9222}"

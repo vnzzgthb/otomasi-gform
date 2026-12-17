@@ -28,16 +28,21 @@ if exist "C:\Program Files\Google\Chrome\Application\chrome.exe" (
     set "CHROME_EXE=C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"
 ) else if exist "%LocalAppData%\Google\Chrome\Application\chrome.exe" (
     set "CHROME_EXE=%LocalAppData%\Google\Chrome\Application\chrome.exe"
+) else if exist "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" (
+    set "CHROME_EXE=C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+) else if exist "C:\Program Files\Microsoft\Edge\Application\msedge.exe" (
+    set "CHROME_EXE=C:\Program Files\Microsoft\Edge\Application\msedge.exe"
 )
 
-echo [1/3] Menyiapkan Google Chrome CDP di port !CDP_PORT!...
+echo [1/3] Menyiapkan Browser CDP di port !CDP_PORT!...
 netstat -ano | findstr ":!CDP_PORT! " | findstr "LISTENING" >nul
 if errorlevel 1 (
     if defined CHROME_EXE (
         start "" "!CHROME_EXE!" --remote-debugging-port=!CDP_PORT! --remote-allow-origins=* --user-data-dir="%~dp0chrome_real_session" --no-first-run --no-default-browser-check --disable-extensions --disable-sync --disable-translate --disable-background-networking --mute-audio --no-pings --disk-cache-size=16777216 --media-cache-size=1 --disable-breakpad --disable-domain-reliability --disable-client-side-phishing-detection --num-raster-threads=1 --disable-accelerated-2d-canvas --disable-features=Translate,BackForwardCache,MediaRouter --window-size=1024,640 "about:blank"
         timeout /t 2 /nobreak >nul
     ) else (
-        echo [INFO] Google Chrome default tidak ditemukan; aplikasi akan menggunakan Playwright Chromium jika tersedia.
+        echo       Mencoba mengaktifkan Playwright Chromium CDP...
+        "!PYTHON_EXE!" -c "import app; ok,msg,_=app.launch_or_restart_chrome_cdp(); print('      ' + msg)" 2>nul
     )
 ) else (
     echo       Chrome CDP port !CDP_PORT! sudah aktif.

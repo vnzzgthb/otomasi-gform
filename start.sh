@@ -3,13 +3,29 @@ set -e
 
 cd "$(dirname "$0")"
 
-# Muat konfigurasi dari .env jika ada
-if [ -f ".env" ]; then
-  set -a
-  # shellcheck disable=SC1091
-  . ./.env
-  set +a
-fi
+# Muat konfigurasi dari .env dengan aman (tahan spasi, simbol, komentar inline, & CRLF)
+load_env_safe() {
+  [ -f ".env" ] || return 0
+  local line k v
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    case "$line" in ""|[[:space:]]*\#*) continue ;; esac
+    case "$line" in *=*) ;; *) continue ;; esac
+    k="${line%%=*}"
+    v="${line#*=}"
+    k="$(printf '%s' "$k" | tr -d '[:space:]')"
+    v="${v#"${v%%[![:space:]]*}"}"
+    case "$v" in
+      \"*\") v="${v#\"}"; v="${v%\"}" ;;
+      \'*\') v="${v#\'}"; v="${v%\'}" ;;
+      *) v="${v%% #*}"; v="${v%"${v##*[![:space:]]}"}" ;;
+    esac
+    case "$k" in
+      [A-Za-z_][A-Za-z0-9_]*) export "$k=$v" ;;
+    esac
+  done < .env
+}
+load_env_safe
 
 HOST="${HOST:-127.0.0.1}"
 PORT="${PORT:-5000}"

@@ -584,12 +584,15 @@ CHROME_CANDIDATES = [
     r"C:\Program Files\Google\Chrome\Application\chrome.exe",
     r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
     os.path.expandvars(r"%LocalAppData%\Google\Chrome\Application\chrome.exe"),
+    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     "/Applications/Chromium.app/Contents/MacOS/Chromium",
     shutil.which("google-chrome") or "",
     shutil.which("google-chrome-stable") or "",
     shutil.which("chromium") or "",
     shutil.which("chromium-browser") or "",
+    shutil.which("microsoft-edge") or "",
 ]
 
 DEFAULT_FORM_URL = ""
@@ -621,9 +624,16 @@ def find_chrome_exe() -> str:
         if path and os.path.isfile(path):
             return path
 
-    # Fallback: cari Chromium bawaan Playwright (~/.cache/ms-playwright), prioritaskan full chrome sebelum headless_shell
-    pw_cache = os.path.join(os.path.expanduser("~"), ".cache", "ms-playwright")
-    if os.path.isdir(pw_cache):
+    # Fallback: cari Chromium bawaan Playwright (Linux ~/.cache, Windows %LOCALAPPDATA%, macOS ~/Library/Caches)
+    pw_dirs = [
+        os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "").strip(),
+        os.path.join(os.path.expanduser("~"), ".cache", "ms-playwright"),
+        os.path.join(os.environ.get("LOCALAPPDATA", ""), "ms-playwright"),
+        os.path.join(os.path.expanduser("~"), "Library", "Caches", "ms-playwright"),
+    ]
+    for pw_cache in pw_dirs:
+        if not pw_cache or not os.path.isdir(pw_cache):
+            continue
         fallback_headless = ""
         for root, _, files in os.walk(pw_cache):
             for fname in ("chrome", "chrome.exe"):
@@ -631,10 +641,11 @@ def find_chrome_exe() -> str:
                     cand = os.path.join(root, fname)
                     if os.path.isfile(cand):
                         return cand
-            if not fallback_headless and "headless_shell" in files:
-                cand = os.path.join(root, "headless_shell")
-                if os.path.isfile(cand):
-                    fallback_headless = cand
+            for hname in ("headless_shell", "headless_shell.exe"):
+                if not fallback_headless and hname in files:
+                    cand = os.path.join(root, hname)
+                    if os.path.isfile(cand):
+                        fallback_headless = cand
         if fallback_headless:
             return fallback_headless
     return ""
@@ -780,18 +791,22 @@ def launch_or_restart_chrome_cdp(force_restart: bool = False) -> tuple[bool, str
 
 def ensure_chrome_cdp_running(start_url: str = "", wait_seconds: int = 5) -> tuple[bool, str]:
     if is_cdp_reachable():
-        return True, f"Google Chrome Desktop (Port {CDP_PORT}) aktif"
+        return True, f"Chrome CDP (Port {CDP_PORT}) aktif"
+
+    # Auto-heal: coba hidupkan Chrome/Edge/Playwright Chromium CDP secara otomatis
+    ok_auto, msg_auto, _ = launch_or_restart_chrome_cdp(force_restart=False)
+    if ok_auto and is_cdp_reachable(use_cache=False):
+        return True, msg_auto
 
     for _ in range(max(1, wait_seconds)):
         time.sleep(1)
-        if is_cdp_reachable():
-            time.sleep(0.5)
-            return True, f"Google Chrome Desktop (Port {CDP_PORT}) siap setelah menunggu"
+        if is_cdp_reachable(use_cache=False):
+            time.sleep(0.3)
+            return True, f"Chrome CDP (Port {CDP_PORT}) siap setelah menunggu"
 
-    # JANGAN spawn Chrome baru secara paksa — beri pesan jelas agar user aktifkan Chrome CDP
     return False, (
-        f"Google Chrome port {CDP_PORT} tidak aktif. "
-        "Silakan jalankan run.bat (Windows) atau start.sh (Linux/macOS) untuk membuka Chrome dengan debugging port."
+        f"Chrome CDP port {CDP_PORT} tidak aktif ({msg_auto}). "
+        "Klik ikon Refresh di samping status 'Chrome CDP' di kiri bawah sidebar, atau jalankan run.bat / start.sh."
     )
 
 
