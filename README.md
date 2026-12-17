@@ -113,8 +113,9 @@ Metode ini menjalankan aplikasi secara *native* menggunakan server produksi **Gu
 Buka Terminal / SSH, lalu *copy-paste* perintah berikut dan tekan **Enter**:
 
 ```bash
-git clone https://github.com/vnzzgthb/otomasi-gform.git
-cd otomasi-gform
+cd ~
+[ -d otomasi-gform/.git ] || git clone https://github.com/vnzzgthb/otomasi-gform.git
+cd ~/otomasi-gform && git checkout -- . && git pull origin main
 ./install.sh
 ```
 
@@ -188,9 +189,10 @@ Image Docker resmi sudah dibangun otomatis di server GitHub (`ghcr.io/vnzzgthb/o
 ### Pilihan B: Docker Compose Standar (Lewat Terminal / SSH)
 
 ```bash
-git clone https://github.com/vnzzgthb/otomasi-gform.git
-cd otomasi-gform
-cp .env.example .env
+cd ~
+[ -d otomasi-gform/.git ] || git clone https://github.com/vnzzgthb/otomasi-gform.git
+cd ~/otomasi-gform && git checkout -- . && git pull origin main
+[ -f .env ] || cp .env.example .env
 nano .env   # Ubah APP_USER & APP_PASS (Ctrl+O, Enter, Ctrl+X untuk simpan)
 docker compose pull
 docker compose up -d
@@ -247,11 +249,12 @@ free -h
 *(Pastikan baris `Swap:` sudah menampilkan `2.0Gi`).*
 
 ### Tahap 3: Jalankan Installer 1x Klik VPS + Traefik
-*Copy-paste* 3 baris berikut ke terminal SSH VPS Anda:
+*Copy-paste* perintah berikut ke terminal SSH VPS Anda (otomatis pindah ke folder utama `~` agar tidak tercampur dengan folder tools lain):
 
 ```bash
-git clone https://github.com/vnzzgthb/otomasi-gform.git
-cd otomasi-gform
+cd ~
+[ -d otomasi-gform/.git ] || git clone https://github.com/vnzzgthb/otomasi-gform.git
+cd ~/otomasi-gform && git checkout -- . && git pull origin main
 ./install-docker-traefik.sh
 ```
 
@@ -265,9 +268,10 @@ Tunggu ~1–2 menit hingga muncul tulisan **`[SELESAI] Otomasi GForm + Docker + 
 > **Tips Jika Sinyal Internet / SSH HP Anda Sering Putus:**
 > Anda bisa mengisinya ke `.env` dulu lalu menjalankan instalasi di latar belakang (*background*) agar tetap lanjut walaupun aplikasi SSH/Termius ditutup:
 > ```bash
-> git clone https://github.com/vnzzgthb/otomasi-gform.git
-> cd otomasi-gform
-> cp .env.example .env
+> cd ~
+> [ -d otomasi-gform/.git ] || git clone https://github.com/vnzzgthb/otomasi-gform.git
+> cd ~/otomasi-gform && git checkout -- . && git pull origin main
+> [ -f .env ] || cp .env.example .env
 > nano .env   # Isi APP_PASS=passwordanda dan buka pagar # pada TRAEFIK_DOMAIN=gform.domainanda.com
 > nohup ./install-docker-traefik.sh < /dev/null > install.log 2>&1 &
 > tail -f install.log   # Pantau progres (tekan Ctrl+C kapan saja untuk keluar tanpa membatalkan proses)
