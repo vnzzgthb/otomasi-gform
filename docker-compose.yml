@@ -19,6 +19,10 @@ services:
       - AUTH_ENABLED=${AUTH_ENABLED:-true}
       - APP_USER=${APP_USER:-admin}
       - APP_PASS=${APP_PASS:-gform123}
+      - SESSION_TIMEOUT_MINUTES=${SESSION_TIMEOUT_MINUTES:-60}
+      - MAX_CONCURRENT_RUNS=${MAX_CONCURRENT_RUNS:-5}
+      - MAX_USER_FOTO_MB=${MAX_USER_FOTO_MB:-100}
+      - LIVE_IDLE_TIMEOUT_SEC=${LIVE_IDLE_TIMEOUT_SEC:-300}
       - SECRET_KEY=${SECRET_KEY:-}
     volumes:
       - ./data:/app/data

@@ -2804,6 +2804,8 @@ def _run_all_impl():
     results = []
     pw_ctx = None
     cdp_browser = None
+    user_ctx = None
+    rt = _get_user_runtime()
 
     if use_browser:
         cdp_ok, cdp_msg = ensure_chrome_cdp_running(start_url=view_url, wait_seconds=5)
@@ -2816,8 +2818,10 @@ def _run_all_impl():
             try:
                 if is_cdp_reachable():
                     cdp_browser = pw_ctx.chromium.connect_over_cdp(CDP_URL, timeout=6000)
+                    user_ctx = _create_isolated_context(cdp_browser, rt, block_heavy_media=True)
             except Exception:
                 cdp_browser = None
+                user_ctx = None
 
         for idx, row in df.iterrows():
             waktu = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -2869,8 +2873,10 @@ def _run_all_impl():
                 if cdp_browser is None and is_cdp_reachable():
                     try:
                         cdp_browser = pw_ctx.chromium.connect_over_cdp(CDP_URL, timeout=5000)
+                        user_ctx = _create_isolated_context(cdp_browser, rt, block_heavy_media=True)
                     except Exception:
                         cdp_browser = None
+                        user_ctx = None
 
                 ok, detail_msg, f_logs = submit_via_playwright(
                     view_url,
@@ -2880,6 +2886,8 @@ def _run_all_impl():
                     playwright_instance=pw_ctx,
                     cdp_browser=cdp_browser,
                     is_last_row=(idx == total_df_rows - 1),
+                    foto_dir=ws["foto_dir"],
+                    browser_context=user_ctx,
                 )
                 if delay_sec > 0:
                     f_logs.append(f"Jeda antar baris diterapkan: {delay_sec:.1f} detik")
@@ -2930,24 +2938,17 @@ def _run_all_impl():
             if delay_sec > 0 and (idx + 1) < total_df_rows:
                 time.sleep(delay_sec)
     finally:
-        if pw_ctx is not None:
-            _EXEC_TLS.page = None
-            # Tutup tab form ekstra (sisakan minimal 1 tab agar Chrome CDP tidak ikut keluar)
+        if user_ctx is not None:
             try:
-                if cdp_browser is not None:
-                    for ctx in cdp_browser.contexts:
-                        for pg in list(ctx.pages):
-                            try:
-                                if len(ctx.pages) <= 1:
-                                    break
-                                url = pg.url
-                                if "docs.google.com/forms" in url:
-                                    pg.close()
-                            except Exception:
-                                continue
+                _save_context_storage_state(user_ctx, rt)
             except Exception:
                 pass
-
+            try:
+                user_ctx.close()
+            except Exception:
+                pass
+        if pw_ctx is not None:
+            _EXEC_TLS.page = None
             try:
                 pw_ctx.stop()
             except Exception:
@@ -2998,27 +2999,28 @@ def api_scan_form():
     except Exception:
         fields = []
 
-    # 2. Fallback ke Chrome CDP (untuk form yang mewajibkan login Google)
+    # 2. Fallback ke Chrome CDP memakai sesi Google terisolasi milik user ini
     if not fields and is_cdp_reachable():
         source = "cdp"
         pw_ctx = None
+        user_ctx = None
         temp_page = None
+        rt = _get_user_runtime()
         try:
             pw_ctx = sync_playwright().start()
             browser = pw_ctx.chromium.connect_over_cdp(CDP_URL, timeout=6000)
-            if browser.contexts:
-                ctx = browser.contexts[0]
-                temp_page = ctx.new_page()
-                temp_page.goto(view_url, wait_until="domcontentloaded", timeout=25000)
-                time.sleep(1.2)
-                if "accounts.google.com" not in temp_page.url:
-                    fields = parse_fb_public_load_data(temp_page.content())
+            user_ctx = _create_isolated_context(browser, rt, block_heavy_media=True)
+            temp_page = user_ctx.new_page()
+            temp_page.goto(view_url, wait_until="domcontentloaded", timeout=25000)
+            time.sleep(1.2)
+            if "accounts.google.com" not in temp_page.url:
+                fields = parse_fb_public_load_data(temp_page.content())
         except Exception:
             fields = []
         finally:
-            if temp_page and not temp_page.is_closed():
+            if user_ctx is not None:
                 try:
-                    temp_page.close()
+                    user_ctx.close()
                 except Exception:
                     pass
             if pw_ctx is not None:
