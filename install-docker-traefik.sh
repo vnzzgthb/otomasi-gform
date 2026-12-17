@@ -172,21 +172,29 @@ fi
 # Pastikan network eksternal ada
 $DOCKER_CMD network inspect "${TRAEFIK_NETWORK}" >/dev/null 2>&1 || $DOCKER_CMD network create "${TRAEFIK_NETWORK}" >/dev/null
 
+# Auto-tuning MAX_CONCURRENT_RUNS sesuai RAM VPS agar tidak pernah kehabisan RAM (OOM)
+if ! grep -q "^MAX_CONCURRENT_RUNS=" .env 2>/dev/null; then
+  TOTAL_MEM_MB="$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 2048)"
+  if [ "$TOTAL_MEM_MB" -le 2600 ]; then
+    set_env_var "MAX_CONCURRENT_RUNS" "2"
+    echo "      RAM VPS terdeteksi ${TOTAL_MEM_MB} MB -> otomatis set MAX_CONCURRENT_RUNS=2 (aman & ringan)."
+  elif [ "$TOTAL_MEM_MB" -le 5000 ]; then
+    set_env_var "MAX_CONCURRENT_RUNS" "5"
+  else
+    set_env_var "MAX_CONCURRENT_RUNS" "10"
+  fi
+fi
+
 # 4. Pasang override Traefik & kunci port 5000 hanya di localhost (akses publik lewat HTTPS Traefik)
 echo "[4/5] Memasang docker-compose.override.yml untuk Traefik..."
 set_env_var "BIND_HOST" "127.0.0.1"
 cp docker-compose.traefik.yml docker-compose.override.yml
 mkdir -p data uploads foto chrome_real_session
 
-echo "[5/5] Menyiapkan & menjalankan container Otomasi GForm..."
-if $DOCKER_CMD compose pull otomasi-gform; then
-  echo "      Pre-built image GHCR berhasil diunduh (ringan, 0% beban compile di VPS)."
-  $DOCKER_CMD compose up -d --no-build
-else
-  echo "      [INFO] Pre-built image GHCR belum bisa ditarik (pastikan GitHub Packages -> otomasi-gform = Public)."
-  echo "      Melanjutkan build lokal ringan (tanpa BuildKit bake, IPv4-only)..."
-  DOCKER_BUILDKIT=0 COMPOSE_DOCKER_CLI_BUILD=0 COMPOSE_BAKE=false $DOCKER_CMD compose up -d --build
-fi
+echo "[5/5] Membangun & menjalankan container Otomasi GForm (mode hemat CPU, IPv4, tanpa GHCR)..."
+# nice -n 10 + DOCKER_BUILDKIT=0 mencegah CPU/SSH VPS macet saat build
+DOCKER_BUILDKIT=0 COMPOSE_DOCKER_CLI_BUILD=0 COMPOSE_BAKE=false nice -n 10 $DOCKER_CMD compose build
+$DOCKER_CMD compose up -d
 
 echo ""
 echo "============================================================"

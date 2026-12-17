@@ -3,7 +3,7 @@ name: otomasi-gform
 services:
   otomasi-gform:
     build: .
-    image: ${DOCKER_IMAGE:-ghcr.io/vnzzgthb/otomasi-gform:latest}
+    image: otomasi-gform:latest
     container_name: otomasi-gform
     restart: unless-stopped
     ports:
@@ -30,7 +30,7 @@ services:
       - ./uploads:/app/uploads
       - ./foto:/app/foto
       - ./chrome_real_session:/app/chrome_real_session
-    shm_size: "1gb"
+    shm_size: "${SHM_SIZE:-512mb}"
     x-casaos:
       envs:
         - container: APP_USER
