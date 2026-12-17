@@ -3,7 +3,7 @@ name: otomasi-gform
 services:
   otomasi-gform:
     build: .
-    image: otomasi-gform:latest
+    image: ${DOCKER_IMAGE:-ghcr.io/vnzzgthb/otomasi-gform:latest}
     container_name: otomasi-gform
     restart: unless-stopped
     ports:

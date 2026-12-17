@@ -178,8 +178,14 @@ set_env_var "BIND_HOST" "127.0.0.1"
 cp docker-compose.traefik.yml docker-compose.override.yml
 mkdir -p data uploads foto chrome_real_session
 
-echo "[5/5] Membangun & menjalankan container Otomasi GForm..."
-$DOCKER_CMD compose up -d --build
+echo "[5/5] Menyiapkan & menjalankan container Otomasi GForm..."
+if $DOCKER_CMD compose pull otomasi-gform 2>/dev/null; then
+  echo "      Pre-built image GHCR berhasil diunduh (cepat & ringan, tanpa compile di VPS)."
+  $DOCKER_CMD compose up -d --no-build
+else
+  echo "      Pre-built image belum tersedia -> build lokal ringan (COMPOSE_BAKE=false)..."
+  COMPOSE_BAKE=false $DOCKER_CMD compose up -d --build
+fi
 
 echo ""
 echo "============================================================"

@@ -12,9 +12,14 @@ venv/
 env/
 
 # Private runtime data & Chrome session (mounted via Docker volumes instead)
+.env
+.secret_key
+docker-compose.override.yml
+*.zip
 chrome_profile/
 chrome_real_session/
 data/
+user_data/
 uploads/*
 !uploads/.gitkeep
 foto/*
