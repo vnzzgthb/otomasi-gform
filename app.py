@@ -13,12 +13,13 @@ import subprocess
 import threading
 import time
 import traceback
+import urllib.parse
 import urllib.request
 import zipfile
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from flask import Flask, g, render_template, request, jsonify, send_file, session, redirect, url_for, Response
-from itsdangerous import URLSafeTimedSerializer, BadSignature
+from itsdangerous import URLSafeSerializer, URLSafeTimedSerializer, BadSignature
 from werkzeug.middleware.proxy_fix import ProxyFix
 import pandas as pd
 import requests
@@ -142,10 +143,47 @@ def _client_ip() -> str:
     return (request.remote_addr or raw_peer or "unknown").strip()
 
 
-# shortcut: rate-limit per (ip, username) di RAM agar gagal login 1 user tidak mengunci user lain/1 server; tambah CAPTCHA jika diserang botnet multi-IP.
-def _login_fail_key(ip: str, username: str) -> str:
+_CLIENT_CID_COOKIE = "gform_cid"
+
+
+def _cid_serializer() -> URLSafeSerializer:
+    return URLSafeSerializer(app.secret_key, salt="otomasi-gform-client-cid-v1")
+
+
+def _read_valid_client_cid() -> str:
+    raw = (request.cookies.get(_CLIENT_CID_COOKIE) or "").strip()
+    if not raw:
+        return ""
+    try:
+        val = _cid_serializer().loads(raw)
+        if isinstance(val, str) and 16 <= len(val) <= 64:
+            return val
+    except BadSignature:
+        pass
+    return ""
+
+
+def _ensure_client_cid_cookie(resp, existing_cid: str = ""):
+    cid = existing_cid or _read_valid_client_cid()
+    if not cid:
+        cid = secrets.token_hex(16)
+        resp.set_cookie(
+            _CLIENT_CID_COOKIE,
+            _cid_serializer().dumps(cid),
+            max_age=86400 * 30,
+            httponly=True,
+            samesite="Lax",
+            secure=bool(request.is_secure),
+            path="/",
+        )
+    return resp
+
+
+# shortcut: rate-limit per (ip, browser_cid, username) di RAM agar gagal login di 1 HP/browser (termasuk 1 WiFi/CGNAT) hanya mengunci browser tsb.
+def _login_fail_key(ip: str, cid: str, username: str) -> str:
     ukey = (username or "").strip().lower() or "__empty__"
-    return f"{ip}|{ukey}"
+    ckey = cid or "nocookie"
+    return f"{ip}|{ckey}|{ukey}"
 
 
 def _check_login_rate_limit(fail_key: str) -> int:
@@ -180,6 +218,54 @@ def _record_login_failure(fail_key: str):
 def _clear_login_failures(fail_key: str):
     with AUTH_LOCK:
         LOGIN_FAIL_TRACKER.pop(fail_key, None)
+
+
+def _is_blocked_host(hostname: str) -> bool:
+    h = (hostname or "").strip().lower().rstrip(".")
+    if not h or h in ("localhost", "0.0.0.0", "broadcasthost") or h.endswith((".local", ".internal", ".localhost", ".lan")):
+        return True
+    try:
+        ip_obj = ipaddress.ip_address(h)
+        return (
+            ip_obj.is_loopback
+            or ip_obj.is_private
+            or ip_obj.is_link_local
+            or ip_obj.is_multicast
+            or ip_obj.is_reserved
+            or ip_obj.is_unspecified
+        )
+    except ValueError:
+        pass
+    # Tolak nama service internal Docker satu kata tanpa TLD (misal http://traefik:8080)
+    if "." not in h:
+        return True
+    return False
+
+
+_ALLOWED_GOOGLE_HOSTS = ("google.com", "googleusercontent.com", "forms.gle", "gstatic.com")
+
+
+def _validate_safe_target_url(raw_url: str, google_only: bool = False, forbid_add_account: bool = False) -> tuple[bool, str]:
+    u = (raw_url or "").strip()
+    if not u:
+        return False, "URL kosong."
+    try:
+        parsed = urllib.parse.urlparse(u)
+    except Exception:
+        return False, "Format URL tidak valid."
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        return False, "URL harus diawali https:// atau http:// yang valid."
+    host = parsed.hostname.strip().lower().rstrip(".")
+    if _is_blocked_host(host):
+        return False, "Akses ke alamat lokal / jaringan internal server ditolak demi keamanan."
+    if google_only:
+        if not any(host == d or host.endswith("." + d) for d in _ALLOWED_GOOGLE_HOSTS):
+            return False, "Layar Live Chrome hanya diizinkan membuka halaman resmi Google (Login Google & Google Forms)."
+    if forbid_add_account:
+        low_path = (parsed.path or "").lower()
+        if "addsession" in low_path or "accountchooser" in low_path:
+            return False, "Setiap akun dibatasi 1 Gmail aktif. Klik 'Putuskan / Ganti Gmail' jika ingin berganti akun Google."
+    return True, u
 
 
 def _auth_serializer() -> URLSafeTimedSerializer:
@@ -273,9 +359,12 @@ def _get_validated_auth():
                 session.clear()
             g._validated_auth = None
             return None
-        if role == "operator" and uname:
-            active_sid = ACTIVE_OPERATOR_SID.get(uname.lower())
-            if active_sid and sid != active_sid:
+        if uname:
+            ukey = uname.lower()
+            active_sid = ACTIVE_OPERATOR_SID.get(ukey)
+            if not active_sid and sid:
+                ACTIVE_OPERATOR_SID[ukey] = sid
+            elif active_sid and sid != active_sid:
                 if claims["via"] == "cookie":
                     session.clear()
                 g._validated_auth = None
@@ -311,6 +400,8 @@ def add_security_headers(response):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     response.headers.setdefault("Referrer-Policy", "same-origin")
+    response.headers.setdefault("Content-Security-Policy", "frame-ancestors 'self'")
+    response.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
     path = request.path or ""
     if not path.startswith("/static/"):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private, max-age=0"
@@ -379,6 +470,7 @@ def _get_user_runtime(username: str = None) -> dict:
             pause_ev.set()  # Set = berjalan, Clear = dijeda
             rt = {
                 "username": uname,
+                "owner_sid": "",
                 "google_epoch": 0,
                 "run_lock": threading.Lock(),
                 "job_lock": threading.RLock(),
@@ -406,6 +498,7 @@ def _get_user_runtime(username: str = None) -> dict:
                     "logged_in": False,
                     "checked": False,
                     "email": "",
+                    "conflict_error": "",
                     "source": "none",
                     "checked_at": 0.0,
                 },
@@ -421,6 +514,33 @@ def _active_running_count() -> int:
         return sum(1 for r in USER_RUNTIMES.values() if r["run_state"]["running"])
 
 
+def _active_manual_live_count() -> int:
+    with RUNTIMES_LOCK:
+        return sum(1 for r in USER_RUNTIMES.values() if r["manual_live_running"].is_set())
+
+
+def _find_gmail_conflict_owner(email_addr: str, current_username: str) -> str:
+    """Pastikan 1 Gmail hanya bisa dipakai oleh 1 akun aktif pada saat yang sama."""
+    em = (email_addr or "").strip().lower()
+    me = (current_username or "").strip().lower()
+    if not em or "@" not in em:
+        return ""
+    with RUNTIMES_LOCK:
+        items = list(USER_RUNTIMES.items())
+    for ukey, other_rt in items:
+        if ukey == me or ukey == "__unauthenticated__":
+            continue
+        with AUTH_LOCK:
+            has_active_sid = bool(ACTIVE_OPERATOR_SID.get(ukey)) or not AUTH_ENABLED
+        if not has_active_sid and not other_rt["run_state"]["running"]:
+            continue
+        with other_rt["live_lock"]:
+            oga = other_rt["google_auth"]
+            if oga.get("logged_in") and str(oga.get("email") or "").strip().lower() == em:
+                return other_rt["username"]
+    return ""
+
+
 def _create_isolated_context(browser, rt: dict, block_heavy_media: bool = False):
     """Buat BrowserContext (incognito) terisolasi per user di dalam Chrome CDP yang sama."""
     ctx_kwargs = {"viewport": {"width": 1024, "height": 640}}
@@ -429,6 +549,11 @@ def _create_isolated_context(browser, rt: dict, block_heavy_media: bool = False)
     if saved_state:
         ctx_kwargs["storage_state"] = saved_state
     ctx = browser.new_context(**ctx_kwargs)
+    if not saved_state:
+        try:
+            ctx.clear_cookies()
+        except Exception:
+            pass
     if block_heavy_media:
         try:
             ctx.route(
@@ -492,20 +617,84 @@ def _update_google_auth_from_context(context, page=None, rt: dict = None, epoch:
     if logged_in and page is not None:
         try:
             cur_u = (page.url or "").lower()
+            # Cegah penambahan akun Gmail ke-2 (AddSession) di dalam 1 sesi akun
+            if "/addsession" in cur_u and rt["google_auth"].get("email"):
+                page.goto("https://myaccount.google.com/", wait_until="domcontentloaded", timeout=15000)
+                cur_u = (page.url or "").lower()
             if any(h in cur_u for h in ("myaccount.google.com", "docs.google.com", "accounts.google.com")):
                 found = page.evaluate("""() => {
-                    const els = document.querySelectorAll('[aria-label*="@"], [data-email*="@"], a[aria-label*="Google Account"], a[aria-label*="Akun Google"]');
-                    for (const el of els) {
-                        const txt = (el.getAttribute('data-email') || el.getAttribute('aria-label') || el.textContent || '');
+                    const ignore = new Set(['support@google.com', 'example@gmail.com']);
+                    const attrs = document.querySelectorAll('[data-email*="@"], [aria-label*="@"], [title*="@"], a[aria-label*="Google"], div[data-identifier*="@"]');
+                    for (const el of attrs) {
+                        const txt = (el.getAttribute('data-email') || el.getAttribute('data-identifier') || el.getAttribute('aria-label') || el.getAttribute('title') || el.textContent || '');
                         const m = txt.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}/);
-                        if (m) return m[0];
+                        if (m && !ignore.has(m[0].toLowerCase())) return m[0];
+                    }
+                    if (location.hostname.includes('myaccount.google.com')) {
+                        const bodyTxt = (document.body && document.body.innerText) || '';
+                        const m2 = bodyTxt.match(/[A-Za-z0-9._%+-]+@(?:gmail\\.com|googlemail\\.com|[A-Za-z0-9.-]+\\.[A-Za-z]{2,})/);
+                        if (m2 && !ignore.has(m2[0].toLowerCase())) return m2[0];
                     }
                     return '';
                 }""")
                 if found:
-                    email = str(found).strip()
+                    email = str(found).strip().lower()
         except Exception:
             pass
+
+    if logged_in and not email:
+        with rt["live_lock"]:
+            email = str(rt["google_auth"].get("email") or "").strip().lower()
+
+    # Penegakan ketat 1 Akun = 1 Gmail: tolak jika Gmail ini sedang aktif dipakai oleh akun lain, atau jika mencoba ganti ke Gmail ke-2 tanpa putuskan dulu
+    if logged_in and email:
+        with rt["live_lock"]:
+            prev_bound_email = str(rt["google_auth"].get("email") or "").strip().lower()
+        conflict_err = ""
+        if prev_bound_email and prev_bound_email != email:
+            conflict_err = (
+                f"Akun ini sudah terikat ke Gmail '{prev_bound_email}'. "
+                "1 akun hanya boleh 1 Gmail — klik 'Putuskan / Ganti Gmail' terlebih dahulu sebelum login Gmail lain."
+            )
+            # Kembalikan / bersihkan percobaan akun ke-2
+            try:
+                context.clear_cookies()
+            except Exception:
+                pass
+            logged_in = False
+            email = ""
+        else:
+            other_owner = _find_gmail_conflict_owner(email, rt["username"])
+            if other_owner:
+                conflict_err = (
+                    f"Gmail '{email}' sedang aktif dipakai oleh akun lain di server ini. "
+                    "Demi keamanan & isolasi, setiap akun wajib menggunakan 1 Gmail masing-masing."
+                )
+                try:
+                    context.clear_cookies()
+                except Exception:
+                    pass
+                if page is not None and not page.is_closed():
+                    try:
+                        page.goto("https://accounts.google.com/", wait_until="domcontentloaded", timeout=15000)
+                    except Exception:
+                        pass
+                logged_in = False
+                email = ""
+
+        if conflict_err:
+            with rt["live_lock"]:
+                if epoch is not None and rt.get("google_epoch", 0) != epoch:
+                    return dict(rt["google_auth"])
+                rt["storage_state"] = None
+                ga = rt["google_auth"]
+                ga["logged_in"] = False
+                ga["checked"] = True
+                ga["email"] = ""
+                ga["conflict_error"] = conflict_err
+                ga["source"] = "conflict_blocked"
+                ga["checked_at"] = time.time()
+                return dict(ga)
 
     _save_context_storage_state(context, rt, epoch=epoch)
 
@@ -517,9 +706,11 @@ def _update_google_auth_from_context(context, page=None, rt: dict = None, epoch:
         ga["checked"] = True
         ga["source"] = "cdp"
         ga["checked_at"] = time.time()
-        if logged_in and email:
-            ga["email"] = email
-        elif not logged_in:
+        if logged_in:
+            ga["conflict_error"] = ""
+            if email:
+                ga["email"] = email
+        else:
             ga["email"] = ""
         return dict(ga)
 
@@ -597,9 +788,14 @@ def _drain_live_actions(page, rt: dict = None) -> bool:
                 did_action = True
             elif atype == "goto":
                 u = str(act.get("url") or "").strip()
-                if u and re.match(r"^https?://", u, re.I):
-                    page.goto(u, wait_until="domcontentloaded", timeout=25000)
+                already_g = bool(rt["google_auth"].get("logged_in"))
+                ok_u, msg_u = _validate_safe_target_url(u, google_only=True, forbid_add_account=already_g)
+                if ok_u:
+                    page.goto(msg_u, wait_until="domcontentloaded", timeout=25000)
                     did_action = True
+                else:
+                    with rt["live_lock"]:
+                        rt["live_state"]["error"] = msg_u
             elif atype == "reload":
                 page.reload(wait_until="domcontentloaded", timeout=25000)
                 did_action = True
@@ -1092,23 +1288,31 @@ def resolve_file_path(raw_path: str, foto_dir: str = None) -> str:
     p = (raw_path or "").strip().strip('"').strip("'")
     if not p:
         return ""
-    if os.path.isabs(p) and os.path.isfile(p):
-        return os.path.abspath(p)
     target_foto_dir = foto_dir or _get_user_workspace()["foto_dir"]
-    cand_foto = os.path.join(target_foto_dir, p)
-    if os.path.isfile(cand_foto):
-        return os.path.abspath(cand_foto)
-    # Fallback case-insensitive di folder foto user (penting untuk Linux/Docker yang case-sensitive)
-    if os.path.isdir(target_foto_dir):
-        p_low = os.path.basename(p).lower()
-        for fname in os.listdir(target_foto_dir):
-            if fname.lower() == p_low:
-                full = os.path.join(target_foto_dir, fname)
-                if os.path.isfile(full):
-                    return os.path.abspath(full)
-    cand_base = os.path.join(BASE_DIR, p)
-    if os.path.isfile(cand_base):
-        return os.path.abspath(cand_base)
+    real_foto_dir = os.path.realpath(target_foto_dir)
+
+    # Saat AUTH_ENABLED=true, kunci ketat file upload HANYA di dalam folder foto/ milik akun user tersebut (anti path-traversal & kebocoran file sistem/user lain)
+    safe_base = os.path.basename(p.replace("\\", "/")).strip()
+    if safe_base and not safe_base.startswith("."):
+        cand_foto = os.path.realpath(os.path.join(real_foto_dir, safe_base))
+        if cand_foto.startswith(real_foto_dir + os.sep) and os.path.isfile(cand_foto):
+            return cand_foto
+        if os.path.isdir(real_foto_dir):
+            p_low = safe_base.lower()
+            for fname in os.listdir(real_foto_dir):
+                if fname.startswith("."):
+                    continue
+                if fname.lower() == p_low:
+                    full = os.path.realpath(os.path.join(real_foto_dir, fname))
+                    if full.startswith(real_foto_dir + os.sep) and os.path.isfile(full):
+                        return full
+
+    if not AUTH_ENABLED:
+        if os.path.isabs(p) and os.path.isfile(p):
+            return os.path.abspath(p)
+        cand_base = os.path.join(BASE_DIR, p)
+        if os.path.isfile(cand_base):
+            return os.path.abspath(cand_base)
     return ""
 
 
@@ -2392,7 +2596,7 @@ def login_page():
         return redirect(url_for("index"))
     resp = app.make_response(render_template("login.html"))
     resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
-    return resp
+    return _ensure_client_cid_cookie(resp)
 
 
 def _clear_google_session(username: str = None) -> bool:
@@ -2413,6 +2617,7 @@ def _clear_google_session(username: str = None) -> bool:
         ga["logged_in"] = False
         ga["checked"] = True
         ga["email"] = ""
+        ga["conflict_error"] = ""
         ga["source"] = "cleared"
         ga["checked_at"] = time.time()
         rt["live_state"]["frame_bytes"] = b""
@@ -2486,15 +2691,17 @@ def api_auth_login():
     data = request.get_json(silent=True) or {}
     username = str(data.get("username") or "").strip()
     password = str(data.get("password") or "")
-    fail_key = _login_fail_key(_client_ip(), username)
+    client_cid = _read_valid_client_cid()
+    fail_key = _login_fail_key(_client_ip(), client_cid, username)
     wait_sec = _check_login_rate_limit(fail_key)
     if wait_sec > 0:
         target_lbl = f"akun '{username}'" if username else "percobaan ini"
-        return jsonify({
+        resp_429 = jsonify({
             "ok": False,
             "success": False,
-            "error": f"Terlalu banyak gagal login pada {target_lbl}. Coba lagi dalam {wait_sec} detik.",
-        }), 429
+            "error": f"Terlalu banyak gagal login pada {target_lbl} dari perangkat ini. Coba lagi dalam {wait_sec} detik.",
+        })
+        return _ensure_client_cid_cookie(resp_429, client_cid), 429
 
     matched = verify_user_credentials(
         username, password, APP_USER, APP_PASS, USERS_FILE, on_expired=_purge_deleted_user_artifacts
@@ -2503,15 +2710,18 @@ def api_auth_login():
         _clear_login_failures(fail_key)
         _clear_google_session(matched["username"])
         new_sid = secrets.token_hex(16)
-        if matched["role"] == "operator":
-            ukey = matched["username"].lower()
-            with AUTH_LOCK:
-                prev_sid = ACTIVE_OPERATOR_SID.get(ukey)
-                if prev_sid:
-                    REVOKED_SESSIONS.add(prev_sid)
-                ACTIVE_OPERATOR_SID[ukey] = new_sid
+        ukey = matched["username"].lower()
+        with AUTH_LOCK:
+            prev_sid = ACTIVE_OPERATOR_SID.get(ukey)
+            if prev_sid:
+                REVOKED_SESSIONS.add(prev_sid)
+            ACTIVE_OPERATOR_SID[ukey] = new_sid
+        rt = _get_user_runtime(matched["username"])
+        with rt["live_lock"]:
+            rt["owner_sid"] = new_sid
         login_at = int(time.time())
         auth_tok = _issue_auth_token(matched["username"], matched["role"], new_sid, login_at)
+        app.config["SESSION_COOKIE_SECURE"] = bool(request.is_secure)
         session.clear()
         session.permanent = True
         session["authenticated"] = True
@@ -2519,16 +2729,18 @@ def api_auth_login():
         session["login_at"] = login_at
         session["user"] = matched["username"]
         session["role"] = matched["role"]
-        return jsonify({
+        resp_ok = jsonify({
             "ok": True,
             "success": True,
             "user": matched["username"],
             "role": matched["role"],
             "auth_token": auth_tok,
         })
+        return _ensure_client_cid_cookie(resp_ok, client_cid)
 
     _record_login_failure(fail_key)
-    return jsonify({"ok": False, "success": False, "error": "ID / Username atau password salah."}), 401
+    resp_err = jsonify({"ok": False, "success": False, "error": "ID / Username atau password salah."})
+    return _ensure_client_cid_cookie(resp_err, client_cid), 401
 
 
 @app.route("/api/auth/logout", methods=["POST"])
@@ -2579,10 +2791,10 @@ def api_chrome_status():
 def api_chrome_restart():
     if not _is_admin():
         return jsonify({"ok": False, "error": "Hanya Admin yang dapat me-refresh Chrome CDP server."}), 403
-    if _active_running_count() > 0:
+    if _active_running_count() > 0 or _active_manual_live_count() > 0:
         return jsonify({
             "ok": False,
-            "error": "Tidak bisa me-refresh Chrome CDP saat ada eksekusi yang sedang berjalan.",
+            "error": "Tidak bisa me-refresh Chrome CDP saat ada user lain yang sedang eksekusi atau sedang login Google.",
         }), 409
     data = request.get_json(silent=True) or {}
     force_restart = bool(data.get("force", True))
@@ -2663,8 +2875,12 @@ def _remote_login_worker(rt: dict, start_url: str = "", force_goto: bool = False
         _EXEC_TLS.page = login_page
 
         target_u = (start_url or "").strip()
-        if not (target_u and re.match(r"^https?://", target_u, re.I)):
-            target_u = "https://myaccount.google.com/" if rt["google_auth"].get("logged_in") else "https://accounts.google.com/"
+        already_g = bool(rt["google_auth"].get("logged_in"))
+        ok_u, safe_u = _validate_safe_target_url(target_u, google_only=True, forbid_add_account=already_g)
+        if not ok_u:
+            target_u = "https://myaccount.google.com/" if already_g else "https://accounts.google.com/"
+        else:
+            target_u = safe_u
         login_page.goto(target_u, wait_until="domcontentloaded", timeout=30000)
 
         with rt["live_lock"]:
@@ -2778,6 +2994,24 @@ def api_google_login_status():
         })
 
 
+@app.route("/api/google-auth/disconnect", methods=["POST"])
+def api_google_auth_disconnect():
+    uname = _current_username()
+    rt = _get_user_runtime(uname)
+    if rt["run_state"]["running"]:
+        return jsonify({
+            "ok": False,
+            "error": "Tidak dapat memutuskan Gmail saat eksekusi sedang berjalan. Hentikan eksekusi terlebih dahulu.",
+        }), 409
+    _clear_google_session(uname)
+    return jsonify({
+        "ok": True,
+        "logged_in": False,
+        "email": "",
+        "message": "Sesi Gmail berhasil diputuskan & dihapus bersih. Anda kini dapat login dengan 1 Gmail baru.",
+    })
+
+
 @app.route("/api/live-chrome/start", methods=["POST"])
 @app.route("/api/google-login/start", methods=["POST"])
 def api_google_login_start():
@@ -2785,6 +3019,13 @@ def api_google_login_start():
     data = request.get_json(silent=True) or {}
     start_url = (data.get("url") or "").strip()
     force_goto = bool(data.get("force_goto", bool(start_url)))
+
+    if start_url:
+        already_g = bool(rt["google_auth"].get("logged_in"))
+        ok_u, msg_u = _validate_safe_target_url(start_url, google_only=True, forbid_add_account=already_g)
+        if not ok_u:
+            return jsonify({"ok": False, "error": msg_u}), 400
+        start_url = msg_u
 
     if rt["run_state"]["running"]:
         if force_goto and start_url and rt["job_state"].get("paused"):
@@ -2888,6 +3129,11 @@ def api_save_template():
     tpl_id = (data.get("id") or "").strip()
     name = (data.get("name") or "").strip()
     raw_url = (data.get("form_url") or "").strip()
+    if raw_url:
+        ok_u, safe_u = _validate_safe_target_url(raw_url, google_only=False)
+        if not ok_u:
+            return jsonify({"ok": False, "error": safe_u}), 400
+        raw_url = safe_u
     form_url = normalize_form_url(raw_url, mode="formResponse") if raw_url else ""
     try:
         max_slides = int(data.get("max_slides") or 10)
@@ -3047,11 +3293,13 @@ def run_all():
 def _run_all_impl():
     data = request.get_json(force=True)
     raw_form_url = (data.get("form_url") or "").strip()
-    if not raw_form_url or not re.match(r"^https?://", raw_form_url, re.I):
+    ok_u, safe_u = _validate_safe_target_url(raw_form_url, google_only=False)
+    if not ok_u:
         return jsonify({
             "ok": False,
-            "error": "Link Google Form wajib diisi dengan URL yang valid (dimulai dengan https://).",
+            "error": safe_u if raw_form_url else "Link Google Form wajib diisi dengan URL yang valid (dimulai dengan https://).",
         }), 400
+    raw_form_url = safe_u
 
     post_url = normalize_form_url(raw_form_url, mode="formResponse")
     view_url = normalize_form_url(raw_form_url, mode="viewform")
@@ -3299,8 +3547,9 @@ def api_scan_form():
     data = request.get_json(silent=True) or {}
     raw_url = (data.get("form_url") or "").strip()
     excel_columns = data.get("excel_columns") or []
-    if not raw_url or not re.match(r"^https?://", raw_url, re.I):
-        return jsonify({"ok": False, "error": "Masukkan Link Google Form yang valid terlebih dahulu."}), 400
+    ok_url, msg_url = _validate_safe_target_url(raw_url, google_only=False)
+    if not ok_url:
+        return jsonify({"ok": False, "error": msg_url}), 400
 
     view_url = normalize_form_url(raw_url, mode="viewform")
     fields = []
@@ -3383,8 +3632,9 @@ def api_precheck():
     errors = []
     warnings = []
 
-    if not raw_url or not re.match(r"^https?://", raw_url, re.I):
-        errors.append("Link Google Form kosong atau tidak valid (harus diawali https://).")
+    ok_url, msg_url = _validate_safe_target_url(raw_url, google_only=False)
+    if not ok_url:
+        errors.append(f"Link Google Form tidak valid / tidak diizinkan: {msg_url}")
 
     if not is_cdp_reachable():
         errors.append(f"Chrome CDP (port {CDP_PORT}) belum aktif.")
@@ -3894,9 +4144,10 @@ def api_run_start():
 
     data = request.get_json(silent=True) or {}
     raw_form_url = (data.get("form_url") or "").strip()
-    if not raw_form_url or not re.match(r"^https?://", raw_form_url, re.I):
+    ok_url, msg_url = _validate_safe_target_url(raw_form_url, google_only=False)
+    if not ok_url:
         rt["run_lock"].release()
-        return jsonify({"ok": False, "error": "Link Google Form wajib diisi dengan URL yang valid (https://...)."}), 400
+        return jsonify({"ok": False, "error": f"Link Google Form tidak diizinkan: {msg_url}"}), 400
 
     mappings = data.get("mappings") or []
     mappings_snapshot = []

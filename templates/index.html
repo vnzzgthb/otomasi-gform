@@ -283,6 +283,9 @@
                   <button type="button" class="btn btn-primary btn-sm" id="btnGoogleLogin" onclick="openRemoteGoogleLogin()">
                     <i class="fab fa-google"></i> Buka Halaman Login
                   </button>
+                  <button type="button" class="btn btn-danger btn-sm" id="btnDisconnectGoogle" onclick="disconnectGoogleAccount()" style="display:none" title="Putuskan sesi Gmail saat ini agar bisa ganti ke Gmail lain">
+                    <i class="fas fa-link-slash"></i> Putuskan / Ganti Gmail
+                  </button>
                   <button type="button" class="btn btn-soft btn-sm" id="btnCheckGoogleAuth" onclick="checkGoogleAuthStatus(true, true)">
                     <i class="fas fa-arrows-rotate"></i> Cek Status
                   </button>
@@ -1794,17 +1797,20 @@
       }
     }
 
-    function applyGoogleAuthUI(loggedIn, email = "") {
+    function applyGoogleAuthUI(loggedIn, email = "", conflictError = "") {
       googleLoggedIn = !!loggedIn;
       if (email) googleEmail = email;
       else if (!loggedIn) googleEmail = "";
+
+      const btnDisc = document.getElementById("btnDisconnectGoogle");
+      if (btnDisc) btnDisc.style.display = googleLoggedIn ? "inline-flex" : "none";
 
       const navPill = document.getElementById("navGoogleStatus");
       if (navPill) {
         navPill.className = `nav-status-pill ${googleLoggedIn ? "ok" : "no"}`;
         navPill.textContent = googleLoggedIn ? "Login" : "Belum";
         navPill.title = googleLoggedIn
-          ? (googleEmail ? `Sudah login: ${googleEmail}` : "Sudah login akun Google")
+          ? (googleEmail ? `Terikat ke 1 Gmail: ${googleEmail}` : "Sudah login 1 akun Google")
           : "Belum login akun Google";
       }
 
@@ -1814,16 +1820,22 @@
       if (ico) ico.className = `google-auth-ico ${googleLoggedIn ? "ok" : "no"}`;
       if (badge) {
         badge.className = `badge ${googleLoggedIn ? "badge-ok" : "badge-err"}`;
-        badge.textContent = googleLoggedIn ? "SUDAH LOGIN" : "BELUM LOGIN";
+        badge.textContent = googleLoggedIn ? "1 GMAIL AKTIF" : "BELUM LOGIN";
       }
       if (desc) {
-        desc.innerHTML = googleLoggedIn
-          ? (googleEmail
-              ? `Akun Google aktif sementara: <b>${escapeHtml(googleEmail)}</b>. Sesi otomatis dihapus saat Anda logout atau login ulang (aman untuk akses publik).`
-              : `Sesi akun Google aktif sementara untuk sesi ini. Cookie otomatis dihapus saat Anda logout atau login ulang.`)
-          : `Belum login Google. Silakan login di layar Live Chrome di bawah — sesi tidak disimpan permanen dan otomatis terhapus saat keluar.`;
+        if (conflictError) {
+          desc.innerHTML = `<span style="color:var(--red);font-weight:600;"><i class="fas fa-shield-halved"></i> ${escapeHtml(conflictError)}</span>`;
+        } else {
+          desc.innerHTML = googleLoggedIn
+            ? (googleEmail
+                ? `Terikat eksklusif ke 1 Gmail: <b>${escapeHtml(googleEmail)}</b> (tidak dapat dipakai akun lain secara bersamaan &amp; otomatis bersih saat logout).`
+                : `Sesi 1 Gmail aktif eksklusif untuk akun Anda. Klik <b>Putuskan / Ganti Gmail</b> jika ingin berganti Gmail.`)
+            : `Belum login Google (1 Akun = 1 Gmail). Silakan login di layar Live Chrome di bawah — sesi terisolasi penuh dan otomatis terhapus saat keluar.`;
+        }
       }
     }
+
+    let lastShownConflictErr = "";
 
     async function checkGoogleAuthStatus(force = false, notify = false) {
       const btn = document.getElementById("btnCheckGoogleAuth");
@@ -1836,19 +1848,51 @@
           if (currentUsername && data.user && data.user.toLowerCase() !== currentUsername.toLowerCase()) {
             return;
           }
-          applyGoogleAuthUI(data.logged_in, data.email || "");
+          const cErr = data.conflict_error || "";
+          applyGoogleAuthUI(data.logged_in, data.email || "", cErr);
+          if (cErr && cErr !== lastShownConflictErr) {
+            lastShownConflictErr = cErr;
+            showPopup(cErr, "err");
+          } else if (!cErr) {
+            lastShownConflictErr = "";
+          }
           if (notify) {
             showPopup(
-              data.logged_in
-                ? (data.email ? `Sudah login Google (${data.email}).` : "Akun Google sudah login dan siap digunakan.")
-                : "Akun Google belum login. Silakan login di layar Live Chrome.",
-              data.logged_in ? "ok" : "err"
+              cErr
+                ? cErr
+                : (data.logged_in
+                    ? (data.email ? `Sudah login Gmail (${data.email}).` : "Akun Google sudah login dan siap digunakan.")
+                    : "Akun Google belum login. Silakan login di layar Live Chrome."),
+              (data.logged_in && !cErr) ? "ok" : "err"
             );
           }
         }
       } catch (e) {
       } finally {
         if (btn && force) btn.disabled = false;
+      }
+    }
+
+    async function disconnectGoogleAccount() {
+      if (!confirm("Putuskan & hapus sesi Gmail saat ini agar bisa login dengan Gmail lain?")) return;
+      const btn = document.getElementById("btnDisconnectGoogle");
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch("/api/google-auth/disconnect", { method: "POST" });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          showPopup(data.error || "Gagal memutuskan sesi Gmail.", "err");
+          return;
+        }
+        applyGoogleAuthUI(false, "", "");
+        showPopup(data.message || "Sesi Gmail berhasil diputuskan.", "ok");
+        if (currentView === "google-login") {
+          await openLiveChromePanel({ url: "https://accounts.google.com/", forceGoto: true, scroll: false });
+        }
+      } catch (e) {
+        showPopup("Gagal menghubungi server saat memutuskan Gmail.", "err");
+      } finally {
+        if (btn) btn.disabled = false;
       }
     }
 
@@ -1930,11 +1974,16 @@
           showPopup("Eksekusi sedang berjalan — klik Jeda jika ingin login/klik manual pada form.", "ok");
         } else {
           await openLiveChromePanel({
-            url: "https://accounts.google.com/",
+            url: googleLoggedIn ? "https://myaccount.google.com/" : "https://accounts.google.com/",
             forceGoto: true,
             scroll: false
           });
-          showPopup("Halaman Login Google dibuka di layar Live Chrome.", "ok");
+          showPopup(
+            googleLoggedIn
+              ? "Membuka profil Gmail aktif Anda. Klik 'Putuskan / Ganti Gmail' jika ingin login ke Gmail lain."
+              : "Halaman Login Google dibuka di layar Live Chrome.",
+            "ok"
+          );
         }
       } finally {
         if (btn) {
