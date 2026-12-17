@@ -18,6 +18,19 @@ Aplikasi web modern berbasis **Flask + Playwright (Chrome CDP)** untuk mengotoma
 
 ---
 
+## Pilih Cara Install (Spesifikasi Minimum)
+
+| Tempat Install | Cara | RAM Minimum | Akses Publik |
+| :--- | :--- | :--- | :--- |
+| PC / Laptop Windows | `install.bat` + `run.bat` | 2 GB | Cloudflare Tunnel (`start-cloudflare.bat`) |
+| Linux / Armbian / STB / macOS | `./install.sh` | 1–2 GB | Cloudflare Tunnel (systemd auto-start) |
+| Docker / CasaOS | `docker compose up -d --build` | 2 GB | Cloudflare Tunnel (`--profile cloudflare`) atau domain CasaOS |
+| VPS Docker + Traefik | `./install-docker-traefik.sh` | 2 GB + Swap 2 GB | HTTPS domain via Traefik (opsional + Cloudflare) |
+
+> Semua cara memakai **1 port (`5000`)**, jadi **Cloudflare Tunnel selalu bisa dipakai sebagai alternatif akses publik** di semua tempat install (Windows, Linux, Docker, CasaOS, maupun VPS Traefik).
+
+---
+
 ## 1. Windows (Install 1x Klik, Update, & Uninstall)
 
 **Prasyarat:** Python 3.10+ (centang *"Add Python to PATH"* saat instalasi).
@@ -49,7 +62,6 @@ install.bat
 ```bash
 git clone https://github.com/vnzzgthb/otomasi-gform.git
 cd otomasi-gform
-chmod +x install.sh
 ./install.sh
 ```
 `./install.sh` otomatis:
@@ -72,15 +84,13 @@ sudo systemctl status otomasi-gform otomasi-gform-cloudflare --no-pager
 ### Update
 ```bash
 cd ~/otomasi-gform
-git pull origin main
-chmod +x install.sh start.sh start-cloudflare.sh uninstall.sh docker-entrypoint.sh
+git checkout -- . && git pull origin main
 ./install.sh
 ```
 
 ### Uninstall (1x Klik)
 ```bash
 cd ~/otomasi-gform
-chmod +x uninstall.sh
 ./uninstall.sh
 ```
 *(Otomatis mematikan & menghapus service `systemd`, container Docker jika ada, `.venv`, dan menanyakan apakah data pribadi ingin ikut dihapus.)*
@@ -89,7 +99,7 @@ chmod +x uninstall.sh
 
 ## 3. Docker & CasaOS (AMD64 & ARM64)
 
-Docker sudah menyertakan **Python 3.12 + Chromium + Xvfb (1280×720) + Gunicorn**, ikon aplikasi (`static/icon.svg`), dan metadata **`x-casaos`** lengkap (`port_map: 5000`, `scheme: http`, `index: /`) sehingga logo muncul dan klik aplikasi langsung membuka Dashboard tanpa pesan *"Web aplikasi tidak tersedia"*.
+Docker sudah menyertakan **Python 3.12 + Chromium + Xvfb (1024×640) + Gunicorn**, ikon aplikasi (`static/icon.svg`), dan metadata **`x-casaos`** lengkap (`port_map: 5000`, `scheme: http`, `index: /`) sehingga logo muncul dan klik aplikasi langsung membuka Dashboard tanpa pesan *"Web aplikasi tidak tersedia"*.
 
 ### Cara A: Install via Docker Compose (CLI / SSH — Termasuk Armbian & CasaOS)
 ```bash
@@ -126,19 +136,52 @@ docker compose up -d --build
      ```
 
 ### Cara C: Install 1x Klik di VPS (Docker + Traefik Auto-SSL HTTPS)
-Cocok untuk VPS publik yang ingin memakai **Docker + Traefik** (otomatis menginstall Docker jika belum ada, otomatis menginstall Traefik v3 + SSL Let's Encrypt jika belum ada, atau langsung menyambung ke Traefik yang sudah terpasang):
+Cocok untuk VPS publik yang ingin memakai **Docker + Traefik** (otomatis menginstall Docker jika belum ada, otomatis menginstall Traefik v3 + SSL Let's Encrypt jika belum ada, atau langsung menyambung ke Traefik yang sudah terpasang).
+
+**Persiapan (sekali saja):**
+1. Arahkan DNS A-Record domain (misal `gform.domainanda.com`) ke IP VPS.
+2. Untuk VPS RAM 2 GB, pastikan ada Swap 2 GB:
+   ```bash
+   swapoff -a; rm -f /swapfile
+   fallocate -l 2G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=2048
+   chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+   grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+   ```
+
+**Install:**
 ```bash
 git clone https://github.com/vnzzgthb/otomasi-gform.git
 cd otomasi-gform
-chmod +x install-docker-traefik.sh
 ./install-docker-traefik.sh
 ```
-*(Pastikan DNS A-Record domain Anda sudah diarahkan ke IP VPS sebelum menjalankan perintah di atas. File override yang dipakai: `docker-compose.traefik.yml` -> otomatis disalin ke `docker-compose.override.yml`.)*
+Installer akan menanyakan **domain** dan **password admin**, lalu otomatis:
+- Membatasi build (sisakan 1 core CPU & ±40% RAM) agar **SSH tidak putus & VPS tidak restart**.
+- Mengisi otomatis `MAX_CONCURRENT_RUNS` & `MEM_LIMIT` sesuai RAM VPS.
+- Menutup port `5000` dari publik (`BIND_HOST=127.0.0.1`) — akses hanya lewat `https://domain` (Traefik).
+
+> **Tips VPS kecil / koneksi SSH tidak stabil:** setelah `.env` terisi (domain & password), jalankan ulang di background agar tetap lanjut walau SSH putus:
+> ```bash
+> nohup ./install-docker-traefik.sh < /dev/null > install.log 2>&1 &
+> tail -f install.log    # tunggu sampai muncul [SELESAI]
+> ```
+
+**Update (VPS Traefik):**
+```bash
+cd ~/otomasi-gform
+git checkout -- . && git pull origin main
+nohup ./install-docker-traefik.sh < /dev/null > install.log 2>&1 &
+```
+
+**Pakai Cloudflare Tunnel juga di VPS (opsional, sebagai alternatif / cadangan Traefik):** isi `CLOUDFLARE_TUNNEL_TOKEN` di `.env`, lalu:
+```bash
+docker compose --profile cloudflare up -d --no-build
+```
+*(Di Cloudflare Zero Trust, arahkan Public Hostname ke `http://otomasi-gform:5000`.)*
 
 ### Update Docker / CasaOS
 ```bash
 cd ~/otomasi-gform
-git pull origin main
+git checkout -- . && git pull origin main
 docker compose up -d --build
 ```
 
@@ -177,7 +220,7 @@ Semua fitur (Dashboard, Login Google, Live Chrome interaktif, Upload Foto) berja
    ```
 3. Tambahkan **Public Hostname** (misal `gform.domainanda.com`) -> Service Type `HTTP`:
    - Host (Windows/Linux/Armbian): `127.0.0.1:5000`
-   - Docker Compose (`--profile cloudflare`): `otomasi-gform:5000`
+   - Docker Compose / VPS Traefik (`--profile cloudflare`): `otomasi-gform:5000`
 4. *(Opsional tapi disarankan)* Aktifkan **Access -> Applications -> Self-hosted** untuk membatasi akses hanya ke email/tim Anda.
 5. Jalankan:
    - **Linux/Armbian (Auto-start):** `./install.sh`
@@ -199,5 +242,11 @@ Semua fitur (Dashboard, Login Google, Live Chrome interaktif, Upload Foto) berja
 
 - **Template Publik Kosong:** `templates_gform.json` tidak di-commit dan `DEFAULT_TEMPLATES = []`.
 - **Privasi Terjaga:** `.env`, `templates_gform.json`, `users.json`, `settings.json`, `run_history.json`, `uploads/*`, `foto/*`, dan `chrome_real_session/` otomatis diabaikan `.gitignore`.
-- **Chrome CDP Offline:** Klik ikon refresh (`↻`) di samping status `Live Chrome :9222` di kiri bawah sidebar.
+- **Chrome CDP Offline:** Klik ikon refresh (`↻`) di samping status `Live Chrome :9222` di kiri bawah sidebar (khusus Admin).
 - **Port 5000 Bentrok:** Matikan proses lama (`pkill -f "app.py"`) atau ubah `PORT` di `.env`.
+- **`git pull` gagal "local changes would be overwritten":** jalankan `git checkout -- .` lalu `git pull origin main` (file `.env` & data tidak ikut terhapus).
+- **VPS lemot / SSH putus saat install Docker:** pastikan Swap 2 GB aktif (`swapon --show`), lalu jalankan installer di background (`nohup ... &`, lihat bagian VPS Traefik).
+- **Bersihkan instalasi Docker yang gagal:**
+  ```bash
+  cd ~/otomasi-gform 2>/dev/null && docker compose down --rmi all --remove-orphans; docker builder prune -af
+  ```

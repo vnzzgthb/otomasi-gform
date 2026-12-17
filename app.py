@@ -52,7 +52,10 @@ def _load_dotenv_file(env_path: str):
                     continue
                 k, v = line.split("=", 1)
                 k = k.strip()
-                v = v.strip().strip('"').strip("'")
+                v = v.strip()
+                if v[:1] not in ("'", '"') and " #" in v:
+                    v = v.split(" #", 1)[0].strip()  # dukung komentar inline: KEY=nilai  # catatan
+                v = v.strip('"').strip("'")
                 if k and k not in os.environ:
                     os.environ[k] = v
     except Exception:

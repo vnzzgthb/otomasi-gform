@@ -5,6 +5,7 @@
 services:
   otomasi-gform:
     networks:
+      - default
       - traefik_proxy
     labels:
       - "traefik.enable=true"
