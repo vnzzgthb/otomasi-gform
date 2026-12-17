@@ -1022,6 +1022,22 @@ select.inp option {
   margin-top: 12px;
 }
 
+#cardTemplate .btn-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  width: 100%;
+}
+
+#cardTemplate .btn-row .btn {
+  width: 100%;
+  min-width: 0;
+  justify-content: center;
+  padding-left: 8px;
+  padding-right: 8px;
+  white-space: nowrap;
+}
+
 .hint {
   font-size: 11.5px;
   color: var(--muted);
