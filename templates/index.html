@@ -702,12 +702,43 @@
     let lastStatusByRow = {};
     let selectedRowSet = new Set();
     let currentUserRole = "admin";
+    let currentUsername = "";
     let currentView = "all";
     let googleLoggedIn = false;
     let googleEmail = "";
     let autoShowLiveOnRun = true;
 
     const THEME_STORAGE_KEY = "otomasi_gform_theme";
+    const TAB_AUTH_TOKEN_KEY = "otomasi_gform_tab_token";
+    const TAB_AUTH_USER_KEY = "otomasi_gform_tab_user";
+
+    // Isolasi sesi login per-tab browser agar buka 2 akun di 2 tab tidak saling menimpa / bocor
+    (function setupPerTabAuthIsolation() {
+      const origFetch = window.fetch.bind(window);
+      window.fetch = function(input, init) {
+        const tok = sessionStorage.getItem(TAB_AUTH_TOKEN_KEY) || "";
+        const urlStr = typeof input === "string" ? input : (input && input.url ? input.url : "");
+        const isSameOrigin = urlStr.startsWith("/") || urlStr.startsWith(window.location.origin);
+        if (tok && isSameOrigin) {
+          init = Object.assign({}, init || {});
+          const hdrs = new Headers(init.headers || {});
+          if (!hdrs.has("X-Auth-Token")) hdrs.set("X-Auth-Token", tok);
+          init.headers = hdrs;
+        }
+        return origFetch(input, init);
+      };
+
+      document.addEventListener("click", (ev) => {
+        const a = ev.target && ev.target.closest ? ev.target.closest("a[href]") : null;
+        if (!a) return;
+        const rawHref = a.getAttribute("href") || "";
+        const tok = sessionStorage.getItem(TAB_AUTH_TOKEN_KEY) || "";
+        if (!tok || !rawHref.startsWith("/") || rawHref.startsWith("/static/")) return;
+        const u = new URL(rawHref, window.location.origin);
+        u.searchParams.set("auth_token", tok);
+        a.setAttribute("href", u.pathname + u.search);
+      }, true);
+    })();
 
     const FIELD_TYPES = [
       { value: "short_text", label: "Jawaban singkat" },
@@ -1771,6 +1802,9 @@
         if (!res.ok) return;
         const data = await res.json();
         if (data.ok) {
+          if (currentUsername && data.user && data.user.toLowerCase() !== currentUsername.toLowerCase()) {
+            return;
+          }
           applyGoogleAuthUI(data.logged_in, data.email || "");
           if (notify) {
             showPopup(
@@ -2329,11 +2363,22 @@
       try {
         const res = await fetch("/api/auth/status");
         const data = await res.json();
+        if (data.ok && data.enabled && !data.authenticated) {
+          sessionStorage.removeItem(TAB_AUTH_TOKEN_KEY);
+          sessionStorage.removeItem(TAB_AUTH_USER_KEY);
+          window.location.replace("/login?switch=1");
+          return;
+        }
+        if (data.auth_token && !sessionStorage.getItem(TAB_AUTH_TOKEN_KEY)) {
+          sessionStorage.setItem(TAB_AUTH_TOKEN_KEY, data.auth_token);
+          sessionStorage.setItem(TAB_AUTH_USER_KEY, data.user || "");
+        }
         const btnLogout = document.getElementById("btnLogout");
         if (btnLogout && data.ok && data.enabled) {
           btnLogout.style.display = "flex";
         }
         currentUserRole = data.role || "admin";
+        currentUsername = data.user || "admin";
 
         // Tampilkan kartu info user login & masa berlaku di sidebar + topbar
         const card = document.getElementById("userSessionCard");
@@ -2398,7 +2443,9 @@
       try {
         await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
       } catch (e) {}
-      window.location.replace("/logout");
+      sessionStorage.removeItem(TAB_AUTH_TOKEN_KEY);
+      sessionStorage.removeItem(TAB_AUTH_USER_KEY);
+      window.location.replace("/login?switch=1");
     }
 
     async function resumeActiveExecutionIfRunning() {
@@ -2426,14 +2473,17 @@
       applyTheme(savedTheme);
       initLiveChromeInteractions();
       appendLog("[INFO] Siap digunakan. Layar Live Chrome CDP otomatis muncul saat eksekusi & dapat diklik/disentuh.", "log-info");
-      checkAuthStatus();
+      await checkAuthStatus();
       loadTemplatesFromServer();
       checkChromeStatus(false);
       checkGoogleAuthStatus(false, false);
       await loadSettingsUI();
       resumeActiveExecutionIfRunning();
       chromeStatusInterval = setInterval(() => {
-        if (!document.hidden) checkChromeStatus(false);
+        if (!document.hidden) {
+          checkChromeStatus(false);
+          checkAuthStatus();
+        }
       }, 12000);
       googleAuthInterval = setInterval(() => {
         if (!document.hidden) checkGoogleAuthStatus(false, false);

@@ -16,7 +16,8 @@ import urllib.request
 import zipfile
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
-from flask import Flask, render_template, request, jsonify, send_file, session, redirect, url_for, Response
+from flask import Flask, g, render_template, request, jsonify, send_file, session, redirect, url_for, Response
+from itsdangerous import URLSafeTimedSerializer, BadSignature
 from werkzeug.middleware.proxy_fix import ProxyFix
 import pandas as pd
 import requests
@@ -142,51 +143,128 @@ def _clear_login_failures(ip: str):
         LOGIN_FAIL_TRACKER.pop(ip, None)
 
 
-def _is_session_authenticated() -> bool:
-    if not AUTH_ENABLED:
-        return True
-    if session.get("authenticated") is not True:
-        return False
-    sid = session.get("sid")
-    uname = str(session.get("user") or "").strip()
-    role = str(session.get("role") or "")
-    login_at = int(session.get("login_at") or 0)
-    if login_at > 0 and (time.time() - login_at) >= (SESSION_TIMEOUT_MINUTES * 60):
-        _clear_and_revoke_session()
+def _auth_serializer() -> URLSafeTimedSerializer:
+    return URLSafeTimedSerializer(app.secret_key, salt="otomasi-gform-tab-auth-v1")
+
+
+def _issue_auth_token(username: str, role: str, sid: str, login_at: int) -> str:
+    return _auth_serializer().dumps({
+        "u": str(username or "").strip(),
+        "r": str(role or "operator").strip(),
+        "sid": str(sid or "").strip(),
+        "iat": int(login_at or time.time()),
+    })
+
+
+def _extract_raw_auth_claims():
+    """Prioritaskan token per-tab (X-Auth-Token / ?auth_token=) agar multi-tab di 1 browser tidak saling menimpa akun."""
+    tok = (request.headers.get("X-Auth-Token") or request.args.get("auth_token") or "").strip()
+    if tok:
+        try:
+            data = _auth_serializer().loads(tok, max_age=(SESSION_TIMEOUT_MINUTES * 60) + 120)
+            if isinstance(data, dict) and data.get("u") and data.get("sid"):
+                return {
+                    "user": str(data["u"]).strip(),
+                    "role": str(data.get("r") or "operator").strip(),
+                    "sid": str(data["sid"]).strip(),
+                    "login_at": int(data.get("iat") or 0),
+                    "via": "token",
+                }
+        except (BadSignature, ValueError, TypeError):
+            pass
+        return None
+
+    if session.get("authenticated") is True:
+        uname = str(session.get("user") or "").strip()
         if uname:
-            try:
-                _clear_google_session(uname)
-            except Exception:
-                pass
-        return False
-    with AUTH_LOCK:
-        if sid and sid in REVOKED_SESSIONS:
-            session.clear()
-            return False
-        if role == "operator" and uname:
-            active_sid = ACTIVE_OPERATOR_SID.get(uname.lower())
-            if active_sid and sid != active_sid:
-                session.clear()
-                return False
-    if not is_user_still_active(uname, APP_USER, USERS_FILE):
-        session.clear()
-        return False
-    return True
+            return {
+                "user": uname,
+                "role": str(session.get("role") or "operator").strip(),
+                "sid": str(session.get("sid") or "").strip(),
+                "login_at": int(session.get("login_at") or 0),
+                "via": "cookie",
+            }
+    return None
 
 
-def _clear_and_revoke_session():
-    sid = session.get("sid")
-    uname = str(session.get("user") or "").strip().lower()
+def _revoke_sid_only(sid: str, uname_lower: str = ""):
     with AUTH_LOCK:
         if sid:
             REVOKED_SESSIONS.add(sid)
             if len(REVOKED_SESSIONS) > 2000:
                 REVOKED_SESSIONS.clear()
                 REVOKED_SESSIONS.add(sid)
-            if uname and ACTIVE_OPERATOR_SID.get(uname) == sid:
-                ACTIVE_OPERATOR_SID.pop(uname, None)
-    session.clear()
-    session.modified = True
+            if uname_lower and ACTIVE_OPERATOR_SID.get(uname_lower) == sid:
+                ACTIVE_OPERATOR_SID.pop(uname_lower, None)
+    if session.get("sid") == sid:
+        session.clear()
+        session.modified = True
+
+
+def _get_validated_auth():
+    if not AUTH_ENABLED:
+        return {"user": APP_USER, "role": "admin", "sid": "noauth", "login_at": 0, "via": "noauth"}
+    cached = getattr(g, "_validated_auth", False)
+    if cached is not False:
+        return cached
+
+    claims = _extract_raw_auth_claims()
+    if not claims:
+        g._validated_auth = None
+        return None
+
+    sid = claims["sid"]
+    uname = claims["user"]
+    role = claims["role"]
+    login_at = claims["login_at"]
+
+    if login_at > 0 and (time.time() - login_at) >= (SESSION_TIMEOUT_MINUTES * 60):
+        _revoke_sid_only(sid, uname.lower())
+        if uname:
+            try:
+                _clear_google_session(uname)
+            except Exception:
+                pass
+        g._validated_auth = None
+        return None
+
+    with AUTH_LOCK:
+        if sid and sid in REVOKED_SESSIONS:
+            if claims["via"] == "cookie":
+                session.clear()
+            g._validated_auth = None
+            return None
+        if role == "operator" and uname:
+            active_sid = ACTIVE_OPERATOR_SID.get(uname.lower())
+            if active_sid and sid != active_sid:
+                if claims["via"] == "cookie":
+                    session.clear()
+                g._validated_auth = None
+                return None
+
+    if not is_user_still_active(uname, APP_USER, USERS_FILE):
+        if claims["via"] == "cookie":
+            session.clear()
+        g._validated_auth = None
+        return None
+
+    g._validated_auth = claims
+    return claims
+
+
+def _is_session_authenticated() -> bool:
+    return _get_validated_auth() is not None
+
+
+def _clear_and_revoke_session():
+    claims = _extract_raw_auth_claims()
+    sid = (claims["sid"] if claims else None) or session.get("sid")
+    uname = ((claims["user"] if claims else None) or str(session.get("user") or "")).strip().lower()
+    _revoke_sid_only(str(sid or ""), uname)
+    if not claims or claims.get("via") == "cookie":
+        session.clear()
+        session.modified = True
+    g._validated_auth = None
 
 
 @app.after_request
@@ -194,6 +272,12 @@ def add_security_headers(response):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     response.headers.setdefault("Referrer-Policy", "same-origin")
+    path = request.path or ""
+    if not path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+        response.headers["Vary"] = "Cookie, X-Auth-Token"
     return response
 
 AUTH_ENABLED = os.environ.get("AUTH_ENABLED", "true").strip().lower() not in ("0", "false", "no", "off")
@@ -243,7 +327,11 @@ def _new_job_state() -> dict:
 
 def _get_user_runtime(username: str = None) -> dict:
     """Ambil/buat state eksekusi, Live Chrome, dan sesi Google terisolasi per akun."""
-    uname = (username if username is not None else _current_username()).strip() or APP_USER
+    raw_u = (username if username is not None else _current_username()).strip()
+    if not raw_u:
+        uname = APP_USER if not AUTH_ENABLED else "__unauthenticated__"
+    else:
+        uname = raw_u
     key = uname.lower()
     with RUNTIMES_LOCK:
         rt = USER_RUNTIMES.get(key)
@@ -252,6 +340,7 @@ def _get_user_runtime(username: str = None) -> dict:
             pause_ev.set()  # Set = berjalan, Clear = dijeda
             rt = {
                 "username": uname,
+                "google_epoch": 0,
                 "run_lock": threading.Lock(),
                 "job_lock": threading.RLock(),
                 "stop_event": threading.Event(),
@@ -312,12 +401,16 @@ def _create_isolated_context(browser, rt: dict, block_heavy_media: bool = False)
     return ctx
 
 
-def _save_context_storage_state(context, rt: dict):
+def _save_context_storage_state(context, rt: dict, epoch: int = None):
     if context is None or rt is None:
         return
+    if epoch is None:
+        epoch = getattr(_EXEC_TLS, "google_epoch", None)
     try:
         st = context.storage_state()
         with rt["live_lock"]:
+            if epoch is not None and rt.get("google_epoch", 0) != epoch:
+                return
             rt["storage_state"] = st
     except Exception:
         pass
@@ -326,10 +419,15 @@ def _save_context_storage_state(context, rt: dict):
 _GOOGLE_AUTH_COOKIE_NAMES = {"SID", "SAPISID", "__Secure-1PSID", "__Secure-3PSID"}
 
 
-def _update_google_auth_from_context(context, page=None, rt: dict = None) -> dict:
+def _update_google_auth_from_context(context, page=None, rt: dict = None, epoch: int = None) -> dict:
     """Deteksi status login Google langsung dari BrowserContext milik user (thread-safe)."""
     if rt is None:
         rt = getattr(_EXEC_TLS, "rt", None) or _get_user_runtime()
+    if epoch is None:
+        epoch = getattr(_EXEC_TLS, "google_epoch", None)
+    with rt["live_lock"]:
+        if epoch is not None and rt.get("google_epoch", 0) != epoch:
+            return dict(rt["google_auth"])
     now = time.time()
     logged_in = False
     email = ""
@@ -370,9 +468,11 @@ def _update_google_auth_from_context(context, page=None, rt: dict = None) -> dic
         except Exception:
             pass
 
-    _save_context_storage_state(context, rt)
+    _save_context_storage_state(context, rt, epoch=epoch)
 
     with rt["live_lock"]:
+        if epoch is not None and rt.get("google_epoch", 0) != epoch:
+            return dict(rt["google_auth"])
         ga = rt["google_auth"]
         ga["logged_in"] = logged_in
         ga["checked"] = True
@@ -673,12 +773,24 @@ def launch_or_restart_chrome_cdp(force_restart: bool = False) -> tuple[bool, str
         except Exception:
             pass
 
-    # Bersihkan file lock bekas crash
+    # Bersihkan file lock bekas crash & hapus cookie profil induk agar tidak pernah bocor lintas akun
     for lock_name in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
         lp = os.path.join(PROFILE_FOLDER, lock_name)
         if os.path.exists(lp) or os.path.islink(lp):
             try:
                 os.remove(lp)
+            except Exception:
+                pass
+    for rel_cookie in (
+        os.path.join("Default", "Cookies"),
+        os.path.join("Default", "Cookies-journal"),
+        os.path.join("Default", "Network", "Cookies"),
+        os.path.join("Default", "Network", "Cookies-journal"),
+    ):
+        cp = os.path.join(PROFILE_FOLDER, rel_cookie)
+        if os.path.exists(cp):
+            try:
+                os.remove(cp)
             except Exception:
                 pass
 
@@ -814,7 +926,10 @@ def _current_username() -> str:
     if not AUTH_ENABLED:
         return APP_USER
     try:
-        return str(session.get("user") or "").strip()
+        claims = _get_validated_auth()
+        if claims and claims.get("user"):
+            return str(claims["user"]).strip()
+        return ""
     except RuntimeError:
         return APP_USER
 
@@ -1899,6 +2014,7 @@ def submit_via_playwright(
 
     def _run_with_playwright(pw):
         page = None
+        own_context = None
         keep_page_open = True  # Tetap buka tab form untuk baris berikutnya, kecuali is_last_row
         try:
             field_logs.append("[DEBUG] Memulai koneksi ke Chrome CDP...")
@@ -1908,14 +2024,9 @@ def submit_via_playwright(
             if browser_context is not None:
                 context = browser_context
             else:
-                if not browser.contexts:
-                    field_logs.append("[ERROR] Chrome tidak memiliki context aktif")
-                    return (
-                        False,
-                        "Chrome tidak memiliki context aktif. Pastikan Chrome sudah dibuka dari run.bat / start.sh.",
-                        field_logs,
-                    )
-                context = browser.contexts[0]
+                rt_cur = getattr(_EXEC_TLS, "rt", None) or _get_user_runtime()
+                own_context = _create_isolated_context(browser, rt_cur, block_heavy_media=True)
+                context = own_context
             field_logs.append(f"[DEBUG] Koneksi ke Chrome context terisolasi, jumlah tab: {len(context.pages)}")
             
             # Cari atau buat tab khusus untuk form (JANGAN pakai tab Flask localhost:5000)
@@ -2135,8 +2246,19 @@ def submit_via_playwright(
             # Saat exception: keep_page_open=False → finally akan close page
             return False, f"Playwright error: {err_msg}", field_logs
         finally:
-            # Cleanup: tutup tab form hanya jika ada lebih dari 1 tab (agar Chrome CDP tidak ikut mati di Linux/Windows)
-            if not keep_page_open and page and not page.is_closed():
+            if own_context is not None:
+                _EXEC_TLS.page = None
+                try:
+                    rt_cur = getattr(_EXEC_TLS, "rt", None)
+                    if rt_cur is not None:
+                        _save_context_storage_state(own_context, rt_cur)
+                except Exception:
+                    pass
+                try:
+                    own_context.close()
+                except Exception:
+                    pass
+            elif not keep_page_open and page and not page.is_closed():
                 _EXEC_TLS.page = None
                 try:
                     url = page.url
@@ -2174,25 +2296,31 @@ def require_login():
 def _is_admin() -> bool:
     if not AUTH_ENABLED:
         return True
-    return _is_session_authenticated() and session.get("role", "admin") == "admin"
+    claims = _get_validated_auth()
+    return bool(claims and claims.get("role", "operator") == "admin")
 
 
 @app.route("/login", methods=["GET"])
 def login_page():
-    if not AUTH_ENABLED or _is_session_authenticated():
+    if not AUTH_ENABLED:
         return redirect(url_for("index"))
     resp = app.make_response(render_template("login.html"))
-    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
     return resp
 
 
 def _clear_google_session(username: str = None) -> bool:
     """Hapus sesi Google milik user tertentu (RAM storage_state & Live Chrome) tanpa mengganggu user lain."""
-    rt = _get_user_runtime(username)
+    uname = (username if username is not None else _current_username()).strip()
+    if AUTH_ENABLED and not uname:
+        return False
+    rt = _get_user_runtime(uname)
+    with rt["live_lock"]:
+        rt["google_epoch"] = int(rt.get("google_epoch", 0)) + 1
     if rt["run_state"]["running"]:
         return False
 
-    _stop_manual_live_worker(rt, wait_sec=1.5)
+    _stop_manual_live_worker(rt, wait_sec=2.5)
     with rt["live_lock"]:
         rt["storage_state"] = None
         ga = rt["google_auth"]
@@ -2210,17 +2338,30 @@ def _clear_google_session(username: str = None) -> bool:
 def logout_page():
     uname = _current_username()
     _clear_and_revoke_session()
-    _clear_google_session(uname)
-    resp = redirect(url_for("login_page"))
-    resp.delete_cookie(app.config.get("SESSION_COOKIE_NAME", "session"), path="/")
+    if uname:
+        _clear_google_session(uname)
+    resp = redirect(url_for("login_page", switch=1))
+    if not session.get("authenticated"):
+        resp.delete_cookie(app.config.get("SESSION_COOKIE_NAME", "session"), path="/")
     resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
     return resp
 
 
 @app.route("/api/auth/status", methods=["GET"])
 def api_auth_status():
-    authed = _is_session_authenticated()
-    uinfo = get_user_info(session.get("user", ""), APP_USER, USERS_FILE) if (AUTH_ENABLED and authed) else None
+    claims = _get_validated_auth()
+    authed = claims is not None
+    uinfo = get_user_info(claims["user"], APP_USER, USERS_FILE) if (AUTH_ENABLED and claims) else None
+    auth_token = ""
+    if AUTH_ENABLED and claims and uinfo:
+        auth_token = _issue_auth_token(uinfo["username"], uinfo["role"], claims["sid"], claims["login_at"])
+        if request.args.get("restore_cookie") == "1" and not session.get("authenticated"):
+            session.permanent = True
+            session["authenticated"] = True
+            session["sid"] = claims["sid"]
+            session["login_at"] = claims["login_at"]
+            session["user"] = uinfo["username"]
+            session["role"] = uinfo["role"]
     return jsonify({
         "ok": True,
         "enabled": AUTH_ENABLED,
@@ -2229,6 +2370,7 @@ def api_auth_status():
         "role": (uinfo["role"] if uinfo else ("admin" if not AUTH_ENABLED else "")),
         "source": (uinfo["source"] if uinfo else ("env" if not AUTH_ENABLED else "")),
         "expires_at": (uinfo["expires_at"] if uinfo else ""),
+        "auth_token": auth_token,
     })
 
 
@@ -2236,7 +2378,7 @@ def api_auth_status():
 def api_auth_change_password():
     if not AUTH_ENABLED or not _is_session_authenticated():
         return jsonify({"ok": False, "error": "Anda belum login."}), 401
-    uname = str(session.get("user") or "").strip()
+    uname = _current_username()
     if uname.lower() == APP_USER.lower():
         return jsonify({"ok": False, "error": "Password Admin utama (.env) diubah melalui file .env di server."}), 400
     data = request.get_json(silent=True) or {}
@@ -2279,14 +2421,22 @@ def api_auth_login():
                 if prev_sid:
                     REVOKED_SESSIONS.add(prev_sid)
                 ACTIVE_OPERATOR_SID[ukey] = new_sid
+        login_at = int(time.time())
+        auth_tok = _issue_auth_token(matched["username"], matched["role"], new_sid, login_at)
         session.clear()
         session.permanent = True
         session["authenticated"] = True
         session["sid"] = new_sid
-        session["login_at"] = int(time.time())
+        session["login_at"] = login_at
         session["user"] = matched["username"]
         session["role"] = matched["role"]
-        return jsonify({"ok": True, "success": True, "user": matched["username"], "role": matched["role"]})
+        return jsonify({
+            "ok": True,
+            "success": True,
+            "user": matched["username"],
+            "role": matched["role"],
+            "auth_token": auth_tok,
+        })
 
     _record_login_failure(ip)
     return jsonify({"ok": False, "success": False, "error": "ID / Username atau password salah."}), 401
@@ -2296,9 +2446,11 @@ def api_auth_login():
 def api_auth_logout():
     uname = _current_username()
     _clear_and_revoke_session()
-    _clear_google_session(uname)
+    if uname:
+        _clear_google_session(uname)
     resp = jsonify({"ok": True, "success": True})
-    resp.delete_cookie(app.config.get("SESSION_COOKIE_NAME", "session"), path="/")
+    if not session.get("authenticated"):
+        resp.delete_cookie(app.config.get("SESSION_COOKIE_NAME", "session"), path="/")
     resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
     return resp
 
@@ -2400,7 +2552,10 @@ def _remote_login_worker(rt: dict, start_url: str = "", force_goto: bool = False
     pw_ctx = None
     ctx = None
     login_page = None
+    with rt["live_lock"]:
+        my_epoch = int(rt.get("google_epoch", 0))
     _EXEC_TLS.rt = rt
+    _EXEC_TLS.google_epoch = my_epoch
     try:
         cdp_ok, _ = ensure_chrome_cdp_running(wait_seconds=3)
         if not cdp_ok:
@@ -2454,7 +2609,13 @@ def _remote_login_worker(rt: dict, start_url: str = "", force_goto: bool = False
     finally:
         if ctx is not None:
             try:
-                _update_google_auth_from_context(ctx, page=login_page if (login_page and not login_page.is_closed()) else None, rt=rt)
+                if not rt["live_stop"].is_set() or rt.get("google_epoch", 0) == my_epoch:
+                    _update_google_auth_from_context(
+                        ctx,
+                        page=login_page if (login_page and not login_page.is_closed()) else None,
+                        rt=rt,
+                        epoch=my_epoch,
+                    )
             except Exception:
                 pass
             try:
@@ -2468,6 +2629,7 @@ def _remote_login_worker(rt: dict, start_url: str = "", force_goto: bool = False
                 pass
         _EXEC_TLS.page = None
         _EXEC_TLS.rt = None
+        _EXEC_TLS.google_epoch = None
         rt["manual_live_running"].clear()
         with rt["live_lock"]:
             if not rt["run_state"]["running"]:
@@ -2497,7 +2659,7 @@ def api_google_auth_status():
             ga["source"] = "session_ram"
             ga["checked_at"] = now
             rt["google_auth"].update(ga)
-    return jsonify({"ok": True, "cdp_active": is_cdp_reachable(), **ga})
+    return jsonify({"ok": True, "user": rt["username"], "cdp_active": is_cdp_reachable(), **ga})
 
 
 @app.route("/api/live-chrome/status", methods=["GET"])
@@ -2523,6 +2685,7 @@ def api_google_login_status():
             "has_frame": bool(ls["frame_bytes"]),
             "google_logged_in": bool(ga["logged_in"]),
             "google_email": ga["email"],
+            "user": rt["username"],
         })
 
 
@@ -2771,6 +2934,8 @@ def run_all():
     _stop_manual_live_worker(rt, wait_sec=1.5)
     rt["run_state"]["running"] = True
     rt["run_state"]["started_at"] = datetime.now().strftime("%H:%M:%S")
+    with rt["live_lock"]:
+        _EXEC_TLS.google_epoch = int(rt.get("google_epoch", 0))
     _EXEC_TLS.rt = rt
     try:
         return _run_all_impl()
@@ -2785,6 +2950,7 @@ def run_all():
         return jsonify({"ok": False, "error": f"Error internal eksekusi: {str(e)}"}), 500
     finally:
         _EXEC_TLS.rt = None
+        _EXEC_TLS.google_epoch = None
         rt["run_state"]["running"] = False
         rt["run_lock"].release()
 
@@ -3375,7 +3541,10 @@ def _background_run_worker(
     cdp_browser = None
     user_ctx = None
     results = []
+    with rt["live_lock"]:
+        my_epoch = int(rt.get("google_epoch", 0))
     _EXEC_TLS.rt = rt
+    _EXEC_TLS.google_epoch = my_epoch
 
     try:
         excel_path = os.path.join(user_ws["upload_dir"], "data_nasabah_aktif.xlsx")
@@ -3568,7 +3737,7 @@ def _background_run_worker(
     finally:
         if user_ctx is not None:
             try:
-                _save_context_storage_state(user_ctx, rt)
+                _save_context_storage_state(user_ctx, rt, epoch=my_epoch)
             except Exception:
                 pass
             try:
@@ -3577,6 +3746,7 @@ def _background_run_worker(
                 pass
         _EXEC_TLS.page = None
         _EXEC_TLS.rt = None
+        _EXEC_TLS.google_epoch = None
         if pw_ctx is not None:
             try:
                 pw_ctx.stop()

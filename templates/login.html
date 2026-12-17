@@ -200,6 +200,8 @@
 
   <script>
     const THEME_STORAGE_KEY = "otomasi_gform_theme";
+    const TAB_AUTH_TOKEN_KEY = "otomasi_gform_tab_token";
+    const TAB_AUTH_USER_KEY = "otomasi_gform_tab_user";
 
     function toggleTheme() {
       const isDark = document.documentElement.classList.toggle("dark");
@@ -212,8 +214,23 @@
         document.documentElement.classList.add("dark");
         document.getElementById("themeIcon").className = "fas fa-sun";
       }
-      fetch("/api/auth/status").then(r => r.json()).then(j => {
-        if (!j.enabled || j.authenticated) window.location.replace("/");
+      const isSwitch = /[?&]switch=1\b/.test(window.location.search);
+      if (isSwitch) {
+        sessionStorage.removeItem(TAB_AUTH_TOKEN_KEY);
+        sessionStorage.removeItem(TAB_AUTH_USER_KEY);
+        return;
+      }
+      const savedTabTok = sessionStorage.getItem(TAB_AUTH_TOKEN_KEY) || "";
+      if (!savedTabTok) return;
+      fetch("/api/auth/status?restore_cookie=1", { headers: { "X-Auth-Token": savedTabTok } }).then(r => r.json()).then(j => {
+        if (!j.enabled || j.authenticated) {
+          if (j.auth_token) sessionStorage.setItem(TAB_AUTH_TOKEN_KEY, j.auth_token);
+          if (j.user) sessionStorage.setItem(TAB_AUTH_USER_KEY, j.user);
+          window.location.replace("/");
+        } else {
+          sessionStorage.removeItem(TAB_AUTH_TOKEN_KEY);
+          sessionStorage.removeItem(TAB_AUTH_USER_KEY);
+        }
       }).catch(() => {});
     })();
 
@@ -244,6 +261,10 @@
         });
         const j = await res.json();
         if (!res.ok || !j.success) throw new Error(j.error || "Login gagal");
+        if (j.auth_token) {
+          sessionStorage.setItem(TAB_AUTH_TOKEN_KEY, j.auth_token);
+          sessionStorage.setItem(TAB_AUTH_USER_KEY, j.user || "");
+        }
         window.location.replace("/");
       } catch (ex) {
         errMsg.textContent = ex.message || "ID atau password salah";

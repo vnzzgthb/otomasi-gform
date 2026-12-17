@@ -7,8 +7,10 @@ CHROME_BIN="${CHROME_PATH:-$(command -v chromium || command -v chromium-browser 
 
 mkdir -p /app/data /app/uploads /app/foto "$PROFILE_DIR"
 
-# Bersihkan lock Chromium bekas crash agar tidak gagal start
-rm -f "$PROFILE_DIR/SingletonLock" "$PROFILE_DIR/SingletonSocket" "$PROFILE_DIR/SingletonCookie" 2>/dev/null || true
+# Bersihkan lock Chromium bekas crash & hapus cookie profil induk agar tidak pernah bocor lintas akun
+rm -f "$PROFILE_DIR/SingletonLock" "$PROFILE_DIR/SingletonSocket" "$PROFILE_DIR/SingletonCookie" \
+      "$PROFILE_DIR/Default/Cookies" "$PROFILE_DIR/Default/Cookies-journal" \
+      "$PROFILE_DIR/Default/Network/Cookies" "$PROFILE_DIR/Default/Network/Cookies-journal" 2>/dev/null || true
 
 if [ -z "$CHROME_BIN" ] || [ ! -x "$CHROME_BIN" ]; then
   echo "[ERROR] Binary Chromium/Chrome tidak ditemukan di container."
