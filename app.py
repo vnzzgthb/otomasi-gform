@@ -2,6 +2,7 @@ import csv
 import copy
 import hmac
 import io
+import ipaddress
 import json
 import os
 import queue
@@ -112,35 +113,71 @@ LIVE_IDLE_TIMEOUT_SEC = max(60, int(os.environ.get("LIVE_IDLE_TIMEOUT_SEC", "300
 MAX_USER_FOTO_MB = max(10, int(os.environ.get("MAX_USER_FOTO_MB", "100") or "100"))
 
 
+def _is_trusted_proxy_peer(addr: str) -> bool:
+    if not addr:
+        return False
+    try:
+        ip_obj = ipaddress.ip_address(addr.strip())
+        return ip_obj.is_loopback or ip_obj.is_private
+    except ValueError:
+        return False
+
+
 def _client_ip() -> str:
-    return (request.remote_addr or "unknown").strip()
+    raw_peer = str(request.environ.get("werkzeug.proxy_fix.orig", {}).get("REMOTE_ADDR") or request.environ.get("REMOTE_ADDR") or request.remote_addr or "").strip()
+    if _is_trusted_proxy_peer(raw_peer):
+        cf_ip = (request.headers.get("CF-Connecting-IP") or "").strip()
+        if cf_ip:
+            return cf_ip
+        xff = (request.headers.get("X-Forwarded-For") or "").strip()
+        if xff:
+            first_ip = xff.split(",")[0].strip()
+            if first_ip:
+                return first_ip
+        real_ip = (request.headers.get("X-Real-IP") or "").strip()
+        if real_ip:
+            return real_ip
+    return (request.remote_addr or raw_peer or "unknown").strip()
 
 
-def _check_login_rate_limit(ip: str) -> int:
-    """Return sisa detik blokir jika IP melebihi batas gagal login, else 0."""
+# shortcut: rate-limit per (ip, username) di RAM agar gagal login 1 user tidak mengunci user lain/1 server; tambah CAPTCHA jika diserang botnet multi-IP.
+def _login_fail_key(ip: str, username: str) -> str:
+    ukey = (username or "").strip().lower() or "__empty__"
+    return f"{ip}|{ukey}"
+
+
+def _check_login_rate_limit(fail_key: str) -> int:
+    """Return sisa detik blokir jika pasangan (IP, username) melebihi batas gagal login, else 0."""
     now = time.time()
     with AUTH_LOCK:
-        stamps = [t for t in LOGIN_FAIL_TRACKER.get(ip, []) if (now - t) < LOGIN_WINDOW_SEC]
+        stamps = [t for t in LOGIN_FAIL_TRACKER.get(fail_key, []) if (now - t) < LOGIN_WINDOW_SEC]
         if stamps:
-            LOGIN_FAIL_TRACKER[ip] = stamps
+            LOGIN_FAIL_TRACKER[fail_key] = stamps
         else:
-            LOGIN_FAIL_TRACKER.pop(ip, None)
+            LOGIN_FAIL_TRACKER.pop(fail_key, None)
         if len(stamps) >= LOGIN_MAX_ATTEMPTS:
             return max(1, int(LOGIN_WINDOW_SEC - (now - stamps[0])))
         return 0
 
 
-def _record_login_failure(ip: str):
+def _record_login_failure(fail_key: str):
     now = time.time()
     with AUTH_LOCK:
-        stamps = [t for t in LOGIN_FAIL_TRACKER.get(ip, []) if (now - t) < LOGIN_WINDOW_SEC]
+        if len(LOGIN_FAIL_TRACKER) > 2000:
+            expired_keys = [
+                k for k, v in LOGIN_FAIL_TRACKER.items()
+                if not v or (now - v[-1]) >= LOGIN_WINDOW_SEC
+            ]
+            for k in expired_keys:
+                LOGIN_FAIL_TRACKER.pop(k, None)
+        stamps = [t for t in LOGIN_FAIL_TRACKER.get(fail_key, []) if (now - t) < LOGIN_WINDOW_SEC]
         stamps.append(now)
-        LOGIN_FAIL_TRACKER[ip] = stamps
+        LOGIN_FAIL_TRACKER[fail_key] = stamps
 
 
-def _clear_login_failures(ip: str):
+def _clear_login_failures(fail_key: str):
     with AUTH_LOCK:
-        LOGIN_FAIL_TRACKER.pop(ip, None)
+        LOGIN_FAIL_TRACKER.pop(fail_key, None)
 
 
 def _auth_serializer() -> URLSafeTimedSerializer:
@@ -2397,21 +2434,22 @@ def api_auth_change_password():
 def api_auth_login():
     if not AUTH_ENABLED:
         return jsonify({"ok": True, "success": True, "role": "admin"})
-    ip = _client_ip()
-    wait_sec = _check_login_rate_limit(ip)
-    if wait_sec > 0:
-        return jsonify({
-            "ok": False,
-            "success": False,
-            "error": f"Terlalu banyak percobaan login gagal. Coba lagi dalam {wait_sec} detik.",
-        }), 429
-
     data = request.get_json(silent=True) or {}
     username = str(data.get("username") or "").strip()
     password = str(data.get("password") or "")
+    fail_key = _login_fail_key(_client_ip(), username)
+    wait_sec = _check_login_rate_limit(fail_key)
+    if wait_sec > 0:
+        target_lbl = f"akun '{username}'" if username else "percobaan ini"
+        return jsonify({
+            "ok": False,
+            "success": False,
+            "error": f"Terlalu banyak gagal login pada {target_lbl}. Coba lagi dalam {wait_sec} detik.",
+        }), 429
+
     matched = verify_user_credentials(username, password, APP_USER, APP_PASS, USERS_FILE)
     if matched:
-        _clear_login_failures(ip)
+        _clear_login_failures(fail_key)
         _clear_google_session(matched["username"])
         new_sid = secrets.token_hex(16)
         if matched["role"] == "operator":
@@ -2438,7 +2476,7 @@ def api_auth_login():
             "auth_token": auth_tok,
         })
 
-    _record_login_failure(ip)
+    _record_login_failure(fail_key)
     return jsonify({"ok": False, "success": False, "error": "ID / Username atau password salah."}), 401
 
 
