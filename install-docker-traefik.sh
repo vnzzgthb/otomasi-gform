@@ -172,9 +172,12 @@ fi
 # Pastikan network eksternal ada
 $DOCKER_CMD network inspect "${TRAEFIK_NETWORK}" >/dev/null 2>&1 || $DOCKER_CMD network create "${TRAEFIK_NETWORK}" >/dev/null
 
-# Auto-tuning MAX_CONCURRENT_RUNS sesuai RAM VPS agar tidak pernah kehabisan RAM (OOM)
+# Auto-tuning sesuai RAM VPS agar tidak pernah kehabisan RAM (OOM bisa membunuh sshd)
+TOTAL_MEM_MB="$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 2048)"
+if ! grep -q "^MEM_LIMIT=" .env 2>/dev/null; then
+  set_env_var "MEM_LIMIT" "$((TOTAL_MEM_MB * 65 / 100))m"
+fi
 if ! grep -q "^MAX_CONCURRENT_RUNS=" .env 2>/dev/null; then
-  TOTAL_MEM_MB="$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 2048)"
   if [ "$TOTAL_MEM_MB" -le 2600 ]; then
     set_env_var "MAX_CONCURRENT_RUNS" "2"
     echo "      RAM VPS terdeteksi ${TOTAL_MEM_MB} MB -> otomatis set MAX_CONCURRENT_RUNS=2 (aman & ringan)."
@@ -191,10 +194,18 @@ set_env_var "BIND_HOST" "127.0.0.1"
 cp docker-compose.traefik.yml docker-compose.override.yml
 mkdir -p data uploads foto chrome_real_session
 
-echo "[5/5] Membangun & menjalankan container Otomasi GForm (mode hemat CPU, IPv4, tanpa GHCR)..."
-# nice -n 10 + DOCKER_BUILDKIT=0 mencegah CPU/SSH VPS macet saat build
-DOCKER_BUILDKIT=0 COMPOSE_DOCKER_CLI_BUILD=0 COMPOSE_BAKE=false nice -n 10 $DOCKER_CMD compose build
-$DOCKER_CMD compose up -d
+echo "[5/5] Membangun & menjalankan container Otomasi GForm (mode hemat resource)..."
+# Batasi resource build di level dockerd (nice di CLI tidak berpengaruh ke dockerd):
+# sisakan 1 core & ~40% RAM untuk sshd/Traefik agar SSH tidak putus & VPS tidak restart.
+NPROC="$(nproc 2>/dev/null || echo 1)"
+if [ "$NPROC" -ge 2 ]; then CPUSET="0-$((NPROC - 2))"; else CPUSET="0"; fi
+BUILD_MEM_MB=$((TOTAL_MEM_MB * 60 / 100))
+echo "      Build dibatasi: CPU core ${CPUSET} dari ${NPROC}, RAM ${BUILD_MEM_MB} MB"
+if ! DOCKER_BUILDKIT=0 $DOCKER_CMD build --memory="${BUILD_MEM_MB}m" --cpuset-cpus="$CPUSET" -t otomasi-gform:latest .; then
+  echo "      Builder lama tidak tersedia -> pakai BuildKit standar..."
+  $DOCKER_CMD build -t otomasi-gform:latest .
+fi
+$DOCKER_CMD compose up -d --no-build
 
 echo ""
 echo "============================================================"
@@ -202,6 +213,6 @@ echo "  [SELESAI] Otomasi GForm + Docker + Traefik aktif!"
 echo "  URL Aplikasi : https://${TRAEFIK_DOMAIN}"
 echo "  Cek Status   : docker compose ps"
 echo "  Cek Log      : docker compose logs -f otomasi-gform"
-echo "  Update nanti : git pull origin main && docker compose up -d --build"
+echo "  Update nanti : git pull origin main && ./install-docker-traefik.sh"
 echo "  Pastikan DNS A-Record '${TRAEFIK_DOMAIN}' mengarah ke IP VPS ini."
 echo "============================================================"

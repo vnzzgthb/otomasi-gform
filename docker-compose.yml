@@ -31,6 +31,7 @@ services:
       - ./foto:/app/foto
       - ./chrome_real_session:/app/chrome_real_session
     shm_size: "${SHM_SIZE:-512mb}"
+    mem_limit: "${MEM_LIMIT:-4g}"
     x-casaos:
       envs:
         - container: APP_USER
@@ -71,7 +72,7 @@ services:
     container_name: otomasi-gform-cloudflared
     profiles: ["cloudflare"]
     restart: unless-stopped
-    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN:-}
     depends_on:
       - otomasi-gform
 
