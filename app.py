@@ -370,11 +370,14 @@ def _get_validated_auth():
                 g._validated_auth = None
                 return None
 
-    if not is_user_still_active(uname, APP_USER, USERS_FILE, on_expired=_purge_deleted_user_artifacts):
+    uinfo = get_user_info(uname, APP_USER, USERS_FILE, on_expired=_purge_deleted_user_artifacts)
+    if not uinfo:
         if claims["via"] == "cookie":
             session.clear()
         g._validated_auth = None
         return None
+    claims["user"] = uinfo["username"]
+    claims["role"] = uinfo["role"]
 
     g._validated_auth = claims
     return claims
@@ -514,9 +517,13 @@ def _active_running_count() -> int:
         return sum(1 for r in USER_RUNTIMES.values() if r["run_state"]["running"])
 
 
-def _active_manual_live_count() -> int:
+def _active_manual_live_count(exclude_username: str = "") -> int:
+    ex = (exclude_username or "").strip().lower()
     with RUNTIMES_LOCK:
-        return sum(1 for r in USER_RUNTIMES.values() if r["manual_live_running"].is_set())
+        return sum(
+            1 for k, r in USER_RUNTIMES.items()
+            if k != ex and r["manual_live_running"].is_set()
+        )
 
 
 def _find_gmail_conflict_owner(email_addr: str, current_username: str) -> str:
@@ -621,13 +628,26 @@ def _update_google_auth_from_context(context, page=None, rt: dict = None, epoch:
             if "/addsession" in cur_u and rt["google_auth"].get("email"):
                 page.goto("https://myaccount.google.com/", wait_until="domcontentloaded", timeout=15000)
                 cur_u = (page.url or "").lower()
-            if any(h in cur_u for h in ("myaccount.google.com", "docs.google.com", "accounts.google.com")):
+            if ".google.com" in cur_u or "//google.com" in cur_u:
                 found = page.evaluate("""() => {
                     const ignore = new Set(['support@google.com', 'example@gmail.com']);
-                    const attrs = document.querySelectorAll('[data-email*="@"], [aria-label*="@"], [title*="@"], a[aria-label*="Google"], div[data-identifier*="@"]');
+                    const emailRe = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}/;
+                    const exactEmailRe = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$/;
+                    const wiz = window.WIZ_global_data;
+                    if (wiz && typeof wiz === 'object') {
+                        if (typeof wiz.oPEP7c === 'string' && exactEmailRe.test(wiz.oPEP7c.trim()) && !ignore.has(wiz.oPEP7c.trim().toLowerCase())) {
+                            return wiz.oPEP7c.trim();
+                        }
+                        for (const v of Object.values(wiz)) {
+                            if (typeof v === 'string' && exactEmailRe.test(v.trim()) && !ignore.has(v.trim().toLowerCase())) {
+                                return v.trim();
+                            }
+                        }
+                    }
+                    const attrs = document.querySelectorAll('[data-email*="@"], [data-identifier*="@"], [aria-label*="@"], [title*="@"], a[aria-label*="Google"], button[aria-label*="@"]');
                     for (const el of attrs) {
                         const txt = (el.getAttribute('data-email') || el.getAttribute('data-identifier') || el.getAttribute('aria-label') || el.getAttribute('title') || el.textContent || '');
-                        const m = txt.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}/);
+                        const m = txt.match(emailRe);
                         if (m && !ignore.has(m[0].toLowerCase())) return m[0];
                     }
                     if (location.hostname.includes('myaccount.google.com')) {
@@ -2622,6 +2642,7 @@ def _clear_google_session(username: str = None) -> bool:
         ga["checked_at"] = time.time()
         rt["live_state"]["frame_bytes"] = b""
         rt["live_state"]["url"] = ""
+        rt["live_state"]["error"] = ""
     return True
 
 
@@ -2791,11 +2812,13 @@ def api_chrome_status():
 def api_chrome_restart():
     if not _is_admin():
         return jsonify({"ok": False, "error": "Hanya Admin yang dapat me-refresh Chrome CDP server."}), 403
-    if _active_running_count() > 0 or _active_manual_live_count() > 0:
+    me = _current_username()
+    if _active_running_count() > 0 or _active_manual_live_count(exclude_username=me) > 0:
         return jsonify({
             "ok": False,
             "error": "Tidak bisa me-refresh Chrome CDP saat ada user lain yang sedang eksekusi atau sedang login Google.",
         }), 409
+    _stop_manual_live_worker(_get_user_runtime(me), wait_sec=1.5)
     data = request.get_json(silent=True) or {}
     force_restart = bool(data.get("force", True))
     ok, msg, chrome_bin = launch_or_restart_chrome_cdp(force_restart=force_restart)
@@ -2915,12 +2938,14 @@ def _remote_login_worker(rt: dict, start_url: str = "", force_goto: bool = False
         if ctx is not None:
             try:
                 if not rt["live_stop"].is_set() or rt.get("google_epoch", 0) == my_epoch:
-                    _update_google_auth_from_context(
-                        ctx,
-                        page=login_page if (login_page and not login_page.is_closed()) else None,
-                        rt=rt,
-                        epoch=my_epoch,
-                    )
+                    active_pg = login_page if (login_page and not login_page.is_closed()) else None
+                    ga_fin = _update_google_auth_from_context(ctx, page=active_pg, rt=rt, epoch=my_epoch)
+                    if ga_fin.get("logged_in") and not ga_fin.get("email") and active_pg is not None:
+                        try:
+                            active_pg.goto("https://myaccount.google.com/", wait_until="domcontentloaded", timeout=10000)
+                            _update_google_auth_from_context(ctx, page=active_pg, rt=rt, epoch=my_epoch)
+                        except Exception:
+                            pass
             except Exception:
                 pass
             try:
@@ -3048,38 +3073,42 @@ def api_google_login_frame():
     since_seq = int(request.args.get("since_seq", "0") or 0)
     with rt["live_lock"]:
         ls = rt["live_state"]
+        ga = rt["google_auth"]
         ls["last_client_poll"] = time.time()
         jpg = ls["frame_bytes"]
         cur_url = ls["url"]
         seq = ls["frame_seq"]
         vp_w = ls["width"]
         vp_h = ls["height"]
+        live_err = ls["error"]
+        if live_err:
+            ls["error"] = ""
+        g_logged = "1" if ga.get("logged_in") else "0"
+        g_email = str(ga.get("email") or "")
+        g_conflict = str(ga.get("conflict_error") or "")
         mode = "exec" if rt["run_state"]["running"] else ls.get("mode", "idle")
+    common_hdrs = {
+        "Cache-Control": "no-store, no-cache, must-revalidate",
+        "X-Frame-Seq": str(seq),
+        "X-Viewport-Width": str(vp_w),
+        "X-Viewport-Height": str(vp_h),
+        "X-Live-Mode": mode,
+        "X-Google-Logged-In": g_logged,
+        "X-Google-Email": urllib.parse.quote(g_email, safe="@._+-"),
+        "X-Google-Conflict": urllib.parse.quote(g_conflict, safe=""),
+        "X-Live-Error": urllib.parse.quote(live_err, safe=""),
+    }
     if not jpg:
-        return ("", 204)
+        return Response("", status=204, headers=common_hdrs)
     if since_seq > 0 and seq == since_seq:
-        return Response(
-            "",
-            status=204,
-            headers={
-                "Cache-Control": "no-store, no-cache, must-revalidate",
-                "X-Frame-Seq": str(seq),
-                "X-Viewport-Width": str(vp_w),
-                "X-Viewport-Height": str(vp_h),
-                "X-Live-Mode": mode,
-            },
-        )
-    safe_hdr_url = re.sub(r"[\r\n]+", "", cur_url or "")[:300]
+        return Response("", status=204, headers=common_hdrs)
+    safe_hdr_url = urllib.parse.quote(re.sub(r"[\r\n]+", "", cur_url or "")[:300], safe=":/?&=%#._+-")
     return Response(
         jpg,
         mimetype="image/jpeg",
         headers={
-            "Cache-Control": "no-store, no-cache, must-revalidate",
+            **common_hdrs,
             "X-Page-Url": safe_hdr_url,
-            "X-Frame-Seq": str(seq),
-            "X-Viewport-Width": str(vp_w),
-            "X-Viewport-Height": str(vp_h),
-            "X-Live-Mode": mode,
         },
     )
 
@@ -4399,15 +4428,28 @@ def api_save_user():
     uname = (data.get("username") or "").strip()
     if uname.lower() == APP_USER.lower():
         return jsonify({"ok": False, "error": "User default (.env) hanya dapat diubah melalui file .env."}), 400
+    raw_pw = str(data.get("password") or "")
+    had_existing = any(
+        str(u.get("username") or "").lower() == uname.lower()
+        for u in load_users(USERS_FILE)
+    )
     ok, msg = upsert_user(
         USERS_FILE,
         uname,
-        str(data.get("password") or ""),
+        raw_pw,
         str(data.get("role") or "operator"),
         duration_days=data.get("duration_days"),
     )
     if not ok:
         return jsonify({"ok": False, "error": msg}), 400
+    # Jika Admin mengganti password/pengaturan user yang sudah ada, cabut sesi login lamanya seketika
+    if had_existing and raw_pw and uname.lower() != _current_username().lower():
+        ukey = uname.lower()
+        with AUTH_LOCK:
+            old_sid = ACTIVE_OPERATOR_SID.pop(ukey, None)
+            if old_sid:
+                REVOKED_SESSIONS.add(old_sid)
+        _clear_google_session(uname)
     return jsonify({"ok": True, "message": msg})
 
 
@@ -4479,11 +4521,15 @@ def api_backup_import():
         return jsonify({"ok": False, "error": f"File ZIP rusak atau tidak valid: {e}"}), 400
 
     restored = 0
+    total_bytes = 0
+    max_restore_bytes = 200 * 1024 * 1024  # 200 MB anti-ZIP-bomb guard
     base_real = os.path.realpath(DATA_DIR)
     with zf:
         for info in zf.infolist():
             if info.is_dir():
                 continue
+            if info.file_size < 0 or (total_bytes + info.file_size) > max_restore_bytes:
+                return jsonify({"ok": False, "error": "Ukuran isi backup ZIP melebihi batas aman (maks 200 MB)."}), 400
             arc = info.filename.replace("\\", "/").lstrip("/")
             if not arc or ".." in arc.split("/"):
                 continue
@@ -4492,6 +4538,7 @@ def api_backup_import():
             dest = os.path.realpath(os.path.join(DATA_DIR, *arc.split("/")))
             if not (dest == base_real or dest.startswith(base_real + os.sep)):
                 continue
+            total_bytes += info.file_size
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             with zf.open(info, "r") as src_fp, open(dest, "wb") as dst_fp:
                 shutil.copyfileobj(src_fp, dst_fp)

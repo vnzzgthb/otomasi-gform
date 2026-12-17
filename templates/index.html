@@ -1885,8 +1885,16 @@
           return;
         }
         applyGoogleAuthUI(false, "", "");
+        liveFrameSeq = 0;
+        const img = document.getElementById("liveChromeImg");
+        const loading = document.getElementById("liveChromeLoading");
+        if (img) img.style.display = "none";
+        if (loading) {
+          loading.style.display = "flex";
+          loading.innerHTML = `<i class="fas fa-spinner fa-spin"></i><span>Membuka sesi Login Google baru yang bersih...</span>`;
+        }
         showPopup(data.message || "Sesi Gmail berhasil diputuskan.", "ok");
-        if (currentView === "google-login") {
+        if (currentView === "google-login" || liveChromeOpen) {
           await openLiveChromePanel({ url: "https://accounts.google.com/", forceGoto: true, scroll: false });
         }
       } catch (e) {
@@ -1935,7 +1943,16 @@
 
       if (!autoFromExec && !isRunning) {
         const fallbackFormUrl = (document.getElementById("formUrl")?.value || "").trim();
-        const targetUrl = url || (/^https?:\/\//i.test(fallbackFormUrl) ? fallbackFormUrl : "");
+        let safeFallback = "";
+        if (/^https?:\/\//i.test(fallbackFormUrl)) {
+          try {
+            const h = new URL(fallbackFormUrl).hostname.toLowerCase();
+            if (h === "forms.gle" || h.endsWith(".forms.gle") || h === "google.com" || h.endsWith(".google.com")) {
+              safeFallback = fallbackFormUrl;
+            }
+          } catch (_) {}
+        }
+        const targetUrl = url || safeFallback;
         try {
           const res = await fetch("/api/live-chrome/start", {
             method: "POST",
@@ -2061,10 +2078,28 @@
       liveFrameInFlight = true;
       try {
         const fRes = await fetch(`/api/live-chrome/frame?since_seq=${liveFrameSeq}&t=${Date.now()}`);
-        const hdrUrl = fRes.headers.get("X-Page-Url");
+        const rawHdrUrl = fRes.headers.get("X-Page-Url");
+        const hdrUrl = rawHdrUrl ? decodeURIComponent(rawHdrUrl) : "";
         const hdrSeq = parseInt(fRes.headers.get("X-Frame-Seq") || "0", 10);
         const hdrW = parseInt(fRes.headers.get("X-Viewport-Width") || "0", 10);
         const hdrH = parseInt(fRes.headers.get("X-Viewport-Height") || "0", 10);
+        const hdrGLog = fRes.headers.get("X-Google-Logged-In");
+        const hdrGEmail = decodeURIComponent(fRes.headers.get("X-Google-Email") || "");
+        const hdrGConflict = decodeURIComponent(fRes.headers.get("X-Google-Conflict") || "");
+        const hdrLiveErr = decodeURIComponent(fRes.headers.get("X-Live-Error") || "");
+
+        if (hdrGLog !== null) {
+          applyGoogleAuthUI(hdrGLog === "1", hdrGEmail, hdrGConflict);
+          if (hdrGConflict && hdrGConflict !== lastShownConflictErr) {
+            lastShownConflictErr = hdrGConflict;
+            showPopup(hdrGConflict, "err");
+          } else if (!hdrGConflict) {
+            lastShownConflictErr = "";
+          }
+        }
+        if (hdrLiveErr) {
+          showPopup(hdrLiveErr, "err");
+        }
 
         if (hdrW > 0) liveVpWidth = hdrW;
         if (hdrH > 0) liveVpHeight = hdrH;
