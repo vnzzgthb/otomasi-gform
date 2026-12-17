@@ -1,0 +1,22 @@
+# Override Docker Compose khusus VPS dengan Traefik Reverse Proxy (HTTPS otomatis)
+# Dipakai otomatis oleh ./install-docker-traefik.sh (disalin ke docker-compose.override.yml)
+# Atau jalankan manual: docker compose -f docker-compose.yml -f docker-compose.traefik.yml up -d --build
+
+services:
+  otomasi-gform:
+    ports: !reset []
+    networks:
+      - traefik_proxy
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=${TRAEFIK_NETWORK:-traefik}"
+      - "traefik.http.routers.${TRAEFIK_ROUTER_NAME:-otomasi-gform}.rule=Host(`${TRAEFIK_DOMAIN}`)"
+      - "traefik.http.routers.${TRAEFIK_ROUTER_NAME:-otomasi-gform}.entrypoints=${TRAEFIK_ENTRYPOINT:-websecure}"
+      - "traefik.http.routers.${TRAEFIK_ROUTER_NAME:-otomasi-gform}.tls=true"
+      - "traefik.http.routers.${TRAEFIK_ROUTER_NAME:-otomasi-gform}.tls.certresolver=${TRAEFIK_CERT_RESOLVER:-letsencrypt}"
+      - "traefik.http.services.${TRAEFIK_ROUTER_NAME:-otomasi-gform}.loadbalancer.server.port=5000"
+
+networks:
+  traefik_proxy:
+    name: ${TRAEFIK_NETWORK:-traefik}
+    external: true

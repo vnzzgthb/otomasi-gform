@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+set -e
+
+cd "$(dirname "$0")"
+
+echo "============================================================"
+echo "  Otomasi GForm - Installer 1x Klik (VPS Docker + Traefik)"
+echo "============================================================"
+
+run_as_root() {
+  if [ "$(id -u)" -eq 0 ]; then
+    "$@"
+  elif command -v sudo >/dev/null 2>&1; then
+    sudo "$@"
+  else
+    echo "[ERROR] Perlu akses root atau sudo untuk menginstall Docker/Traefik."
+    exit 1
+  fi
+}
+
+# Helper untuk menulis/update key=value di .env
+set_env_var() {
+  local key="$1"
+  local val="$2"
+  if grep -q "^${key}=" .env 2>/dev/null; then
+    sed -i.bak "s|^${key}=.*|${key}=${val}|" .env && rm -f .env.bak
+  else
+    echo "${key}=${val}" >> .env
+  fi
+}
+
+# 1. Pastikan curl tersedia & install Docker + Compose plugin jika belum ada
+echo "[1/5] Memeriksa Docker & Docker Compose..."
+if ! command -v curl >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+  run_as_root apt-get update -qq
+  run_as_root apt-get install -y --no-install-recommends curl ca-certificates
+fi
+
+if ! command -v docker >/dev/null 2>&1; then
+  echo "      Docker belum terinstall -> menginstall Docker otomatis..."
+  curl -fsSL https://get.docker.com | run_as_root sh
+  run_as_root systemctl enable --now docker >/dev/null 2>&1 || true
+  if [ -n "${SUDO_USER:-}" ]; then
+    run_as_root usermod -aG docker "$SUDO_USER" 2>/dev/null || true
+  elif [ "$(id -u)" -ne 0 ]; then
+    run_as_root usermod -aG docker "$(id -un)" 2>/dev/null || true
+  fi
+  echo "      Docker berhasil terinstall."
+else
+  echo "      Docker sudah terinstall."
+fi
+
+DOCKER_CMD="docker"
+if ! docker info >/dev/null 2>&1; then
+  DOCKER_CMD="run_as_root docker"
+fi
+
+if ! $DOCKER_CMD compose version >/dev/null 2>&1; then
+  echo "      Menginstall plugin docker-compose..."
+  if command -v apt-get >/dev/null 2>&1; then
+    run_as_root apt-get update -qq
+    run_as_root apt-get install -y --no-install-recommends docker-compose-plugin
+  else
+    echo "[ERROR] Plugin 'docker compose' tidak ditemukan. Install docker-compose-plugin terlebih dahulu."
+    exit 1
+  fi
+fi
+
+# 2. Siapkan .env
+echo "[2/5] Menyiapkan konfigurasi .env..."
+if [ ! -f ".env" ] && [ -f ".env.example" ]; then
+  cp .env.example .env
+fi
+touch .env
+
+set -a
+# shellcheck disable=SC1091
+. ./.env
+set +a
+
+# Input interaktif jika belum diisi di .env
+if [ -z "${TRAEFIK_DOMAIN:-}" ]; then
+  read -r -p "Masukkan Domain aplikasi (contoh: gform.domainanda.com): " TRAEFIK_DOMAIN
+  TRAEFIK_DOMAIN="$(printf '%s' "$TRAEFIK_DOMAIN" | tr -d '[:space:]')"
+  if [ -z "$TRAEFIK_DOMAIN" ]; then
+    echo "[ERROR] Domain wajib diisi untuk routing HTTPS Traefik."
+    exit 1
+  fi
+  set_env_var "TRAEFIK_DOMAIN" "$TRAEFIK_DOMAIN"
+fi
+
+if [ "${APP_PASS:-gform123}" = "gform123" ]; then
+  read -r -p "Password Admin baru [Enter untuk biarkan default 'gform123']: " INPUT_PASS
+  if [ -n "$INPUT_PASS" ]; then
+    set_env_var "APP_PASS" "$INPUT_PASS"
+  fi
+fi
+
+# 3. Cek Traefik -> jika belum ada, otomatis install & jalankan Traefik v3 (HTTPS Let's Encrypt)
+echo "[3/5] Memeriksa Traefik Reverse Proxy..."
+EXISTING_TRAEFIK="$($DOCKER_CMD ps --format '{{.Names}} {{.Image}}' | grep -i 'traefik' | head -n 1 | awk '{print $1}' || true)"
+
+if [ -n "$EXISTING_TRAEFIK" ]; then
+  echo "      Traefik sudah berjalan (container: ${EXISTING_TRAEFIK})."
+  if [ -z "${TRAEFIK_NETWORK:-}" ]; then
+    DETECTED_NET="$($DOCKER_CMD inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$EXISTING_TRAEFIK" 2>/dev/null | awk '{print $1}' || true)"
+    TRAEFIK_NETWORK="${DETECTED_NET:-traefik}"
+    set_env_var "TRAEFIK_NETWORK" "$TRAEFIK_NETWORK"
+  fi
+  echo "      Menggunakan Docker network Traefik: ${TRAEFIK_NETWORK}"
+else
+  echo "      Traefik belum ditemukan -> menginstall Traefik v3 + Auto SSL (Let's Encrypt)..."
+  TRAEFIK_NETWORK="${TRAEFIK_NETWORK:-traefik}"
+  set_env_var "TRAEFIK_NETWORK" "$TRAEFIK_NETWORK"
+
+  if [ -z "${TRAEFIK_ACME_EMAIL:-}" ]; then
+    read -r -p "Masukkan Email untuk sertifikat SSL Let's Encrypt: " TRAEFIK_ACME_EMAIL
+    TRAEFIK_ACME_EMAIL="$(printf '%s' "$TRAEFIK_ACME_EMAIL" | tr -d '[:space:]')"
+    if [ -z "$TRAEFIK_ACME_EMAIL" ]; then
+      TRAEFIK_ACME_EMAIL="admin@${TRAEFIK_DOMAIN}"
+    fi
+    set_env_var "TRAEFIK_ACME_EMAIL" "$TRAEFIK_ACME_EMAIL"
+  fi
+
+  $DOCKER_CMD network inspect "$TRAEFIK_NETWORK" >/dev/null 2>&1 || $DOCKER_CMD network create "$TRAEFIK_NETWORK" >/dev/null
+
+  TRAEFIK_DIR="/opt/traefik-otomasi"
+  run_as_root mkdir -p "${TRAEFIK_DIR}/letsencrypt"
+  run_as_root touch "${TRAEFIK_DIR}/letsencrypt/acme.json"
+  run_as_root chmod 600 "${TRAEFIK_DIR}/letsencrypt/acme.json"
+
+  TMP_T="$(mktemp)"
+  cat > "$TMP_T" <<EOF
+services:
+  traefik:
+    image: traefik:v3.2
+    container_name: traefik
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "80:80"
+      - "443:443"
+    command:
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--providers.docker.network=${TRAEFIK_NETWORK}"
+      - "--entrypoints.web.address=:80"
+      - "--entrypoints.web.http.redirections.entrypoint.to=websecure"
+      - "--entrypoints.web.http.redirections.entrypoint.scheme=https"
+      - "--entrypoints.websecure.address=:443"
+      - "--certificatesresolvers.letsencrypt.acme.httpchallenge=true"
+      - "--certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web"
+      - "--certificatesresolvers.letsencrypt.acme.email=${TRAEFIK_ACME_EMAIL}"
+      - "--certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./letsencrypt:/letsencrypt
+    networks:
+      - ${TRAEFIK_NETWORK}
+
+networks:
+  ${TRAEFIK_NETWORK}:
+    external: true
+EOF
+  run_as_root cp "$TMP_T" "${TRAEFIK_DIR}/docker-compose.yml"
+  rm -f "$TMP_T"
+  (cd "$TRAEFIK_DIR" && $DOCKER_CMD compose up -d)
+  echo "      Traefik v3 aktif pada port 80/443 (SSL otomatis untuk ${TRAEFIK_DOMAIN})."
+fi
+
+# Pastikan network eksternal ada
+$DOCKER_CMD network inspect "${TRAEFIK_NETWORK}" >/dev/null 2>&1 || $DOCKER_CMD network create "${TRAEFIK_NETWORK}" >/dev/null
+
+# 4. Pasang override Traefik & bangun container aplikasi
+echo "[4/5] Memasang docker-compose.override.yml untuk Traefik..."
+cp docker-compose.traefik.yml docker-compose.override.yml
+mkdir -p data uploads foto chrome_real_session
+
+echo "[5/5] Membangun & menjalankan container Otomasi GForm..."
+$DOCKER_CMD compose up -d --build
+
+echo ""
+echo "============================================================"
+echo "  [SELESAI] Otomasi GForm + Docker + Traefik aktif!"
+echo "  URL Aplikasi : https://${TRAEFIK_DOMAIN}"
+echo "  Cek Status   : docker compose ps"
+echo "  Cek Log      : docker compose logs -f otomasi-gform"
+echo "  Update nanti : git pull origin main && docker compose up -d --build"
+echo "  Pastikan DNS A-Record '${TRAEFIK_DOMAIN}' mengarah ke IP VPS ini."
+echo "============================================================"

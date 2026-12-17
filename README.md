@@ -125,6 +125,16 @@ docker compose up -d --build
      APP_PORT_MAP=443
      ```
 
+### Cara C: Install 1x Klik di VPS (Docker + Traefik Auto-SSL HTTPS)
+Cocok untuk VPS publik yang ingin memakai **Docker + Traefik** (otomatis menginstall Docker jika belum ada, otomatis menginstall Traefik v3 + SSL Let's Encrypt jika belum ada, atau langsung menyambung ke Traefik yang sudah terpasang):
+```bash
+git clone https://github.com/vnzzgthb/otomasi-gform.git
+cd otomasi-gform
+chmod +x install-docker-traefik.sh
+./install-docker-traefik.sh
+```
+*(Pastikan DNS A-Record domain Anda sudah diarahkan ke IP VPS sebelum menjalankan perintah di atas. File override yang dipakai: `docker-compose.traefik.yml` -> otomatis disalin ke `docker-compose.override.yml`.)*
+
 ### Update Docker / CasaOS
 ```bash
 cd ~/otomasi-gform
