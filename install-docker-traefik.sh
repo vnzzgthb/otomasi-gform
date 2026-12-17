@@ -194,16 +194,23 @@ set_env_var "BIND_HOST" "127.0.0.1"
 cp docker-compose.traefik.yml docker-compose.override.yml
 mkdir -p data uploads foto chrome_real_session
 
-echo "[5/5] Membangun & menjalankan container Otomasi GForm (mode hemat resource)..."
-# Batasi resource build di level dockerd (nice di CLI tidak berpengaruh ke dockerd):
-# sisakan 1 core & ~40% RAM untuk sshd/Traefik agar SSH tidak putus & VPS tidak restart.
-NPROC="$(nproc 2>/dev/null || echo 1)"
-if [ "$NPROC" -ge 2 ]; then CPUSET="0-$((NPROC - 2))"; else CPUSET="0"; fi
-BUILD_MEM_MB=$((TOTAL_MEM_MB * 60 / 100))
-echo "      Build dibatasi: CPU core ${CPUSET} dari ${NPROC}, RAM ${BUILD_MEM_MB} MB"
-if ! DOCKER_BUILDKIT=0 $DOCKER_CMD build --memory="${BUILD_MEM_MB}m" --cpuset-cpus="$CPUSET" -t otomasi-gform:latest .; then
-  echo "      Builder lama tidak tersedia -> pakai BuildKit standar..."
-  $DOCKER_CMD build -t otomasi-gform:latest .
+echo "[5/5] Menyiapkan & menjalankan container Otomasi GForm..."
+GHCR_IMAGE="${GHCR_IMAGE:-ghcr.io/vnzzgthb/otomasi-gform:latest}"
+# Jalur utama: unduh image jadi dari GitHub (tanpa build di VPS -> ringan, aman untuk disk lambat)
+if [ "${FORCE_LOCAL_BUILD:-false}" != "true" ] && $DOCKER_CMD pull "$GHCR_IMAGE"; then
+  $DOCKER_CMD tag "$GHCR_IMAGE" otomasi-gform:latest
+  echo "      Image jadi berhasil diunduh, build lokal dilewati."
+else
+  echo "      Image jadi tidak tersedia -> build lokal (dibatasi agar SSH tetap jalan)..."
+  # Batasi resource build di level dockerd: sisakan 1 core & ~40% RAM untuk sshd/Traefik
+  NPROC="$(nproc 2>/dev/null || echo 1)"
+  if [ "$NPROC" -ge 2 ]; then CPUSET="0-$((NPROC - 2))"; else CPUSET="0"; fi
+  BUILD_MEM_MB=$((TOTAL_MEM_MB * 60 / 100))
+  echo "      Build dibatasi: CPU core ${CPUSET} dari ${NPROC}, RAM ${BUILD_MEM_MB} MB"
+  if ! DOCKER_BUILDKIT=0 $DOCKER_CMD build --memory="${BUILD_MEM_MB}m" --cpuset-cpus="$CPUSET" -t otomasi-gform:latest .; then
+    echo "      Builder lama tidak tersedia -> pakai BuildKit standar..."
+    $DOCKER_CMD build -t otomasi-gform:latest .
+  fi
 fi
 $DOCKER_CMD compose up -d --no-build
 

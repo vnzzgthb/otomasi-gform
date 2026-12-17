@@ -155,7 +155,7 @@ cd otomasi-gform
 ./install-docker-traefik.sh
 ```
 Installer akan menanyakan **domain** dan **password admin**, lalu otomatis:
-- Membatasi build (sisakan 1 core CPU & ±40% RAM) agar **SSH tidak putus & VPS tidak restart**.
+- **Mengunduh image jadi dari GitHub** (`ghcr.io/vnzzgthb/otomasi-gform:latest`) — VPS tidak perlu build, jadi ringan & cepat. Jika gagal, otomatis build lokal yang dibatasi (sisakan 1 core CPU & ±40% RAM) agar **SSH tidak putus & VPS tidak restart**. Paksa build lokal dengan `FORCE_LOCAL_BUILD=true ./install-docker-traefik.sh`.
 - Mengisi otomatis `MAX_CONCURRENT_RUNS` & `MEM_LIMIT` sesuai RAM VPS.
 - Menutup port `5000` dari publik (`BIND_HOST=127.0.0.1`) — akses hanya lewat `https://domain` (Traefik).
 
