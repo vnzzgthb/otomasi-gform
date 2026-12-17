@@ -496,11 +496,11 @@ def _sync_live_chrome(page=None, force: bool = False, mode: str = "exec", rt: di
         return
 
     if mode == "exec" and rt["pause_event"].is_set():
-        min_interval = 0.55
-        jpg_quality = 48
+        min_interval = 1.0
+        jpg_quality = 45
     else:
-        min_interval = 0.16
-        jpg_quality = 58
+        min_interval = 0.50
+        jpg_quality = 55
     if not force and (now - last_ts) < min_interval:
         return
 
@@ -669,6 +669,8 @@ def launch_or_restart_chrome_cdp(force_restart: bool = False) -> tuple[bool, str
         "--disable-default-apps",
         "--mute-audio",
         "--no-pings",
+        "--num-raster-threads=1",
+        "--disable-accelerated-2d-canvas",
         "--disable-features=Translate,BackForwardCache,MediaRouter",
         "--window-size=1024,640",
     ]

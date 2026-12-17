@@ -72,6 +72,8 @@ if [ -n "$CHROME_BIN" ]; then
     "--disable-default-apps"
     "--mute-audio"
     "--no-pings"
+    "--num-raster-threads=1"
+    "--disable-accelerated-2d-canvas"
     "--disable-features=Translate,BackForwardCache,MediaRouter"
   )
 
