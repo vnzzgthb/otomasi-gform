@@ -10,14 +10,13 @@ RUN apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 update \
     xvfb \
     procps \
     fonts-liberation \
-    fonts-noto-color-emoji \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
-# Install Python dependencies + Gunicorn untuk production server
+# Install Python dependencies (wheel/binary only agar ringan & cepat) + Gunicorn
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt gunicorn>=22.0.0
+RUN pip install --no-cache-dir --prefer-binary -r requirements.txt "gunicorn>=22.0.0"
 
 # Salin source aplikasi
 COPY . .

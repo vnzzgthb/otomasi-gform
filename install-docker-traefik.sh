@@ -180,11 +180,12 @@ mkdir -p data uploads foto chrome_real_session
 
 echo "[5/5] Menyiapkan & menjalankan container Otomasi GForm..."
 if $DOCKER_CMD compose pull otomasi-gform 2>/dev/null; then
-  echo "      Pre-built image GHCR berhasil diunduh (cepat & ringan, tanpa compile di VPS)."
+  echo "      Pre-built image GHCR berhasil diunduh (ringan, 0% beban compile di VPS)."
   $DOCKER_CMD compose up -d --no-build
 else
-  echo "      Pre-built image belum tersedia -> build lokal ringan (COMPOSE_BAKE=false)..."
-  COMPOSE_BAKE=false $DOCKER_CMD compose up -d --build
+  echo "      [INFO] Pre-built image GHCR belum bisa ditarik (pastikan GitHub Packages -> otomasi-gform = Public)."
+  echo "      Melanjutkan build lokal ringan (tanpa BuildKit bake, IPv4-only)..."
+  DOCKER_BUILDKIT=0 COMPOSE_DOCKER_CLI_BUILD=0 COMPOSE_BAKE=false $DOCKER_CMD compose up -d --build
 fi
 
 echo ""
