@@ -1,7 +1,9 @@
 FROM python:3.12-slim
 
-# System deps: Chromium (mendukung linux/amd64 & linux/arm64), Xvfb (virtual display 1280x720)
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# System deps: Chromium (mendukung linux/amd64 & linux/arm64), Xvfb (virtual display 1024x640)
+# ForceIPv4 mencegah timeout IPv6 ke deb.debian.org yang bisa bikin apt-get macet 30+ menit di VPS
+RUN apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 update \
+    && apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 install -y --no-install-recommends \
     ca-certificates \
     curl \
     chromium \
