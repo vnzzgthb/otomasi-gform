@@ -179,7 +179,7 @@ cp docker-compose.traefik.yml docker-compose.override.yml
 mkdir -p data uploads foto chrome_real_session
 
 echo "[5/5] Menyiapkan & menjalankan container Otomasi GForm..."
-if $DOCKER_CMD compose pull otomasi-gform 2>/dev/null; then
+if $DOCKER_CMD compose pull otomasi-gform; then
   echo "      Pre-built image GHCR berhasil diunduh (ringan, 0% beban compile di VPS)."
   $DOCKER_CMD compose up -d --no-build
 else
