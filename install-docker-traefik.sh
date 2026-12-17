@@ -133,12 +133,31 @@ if [ -n "$EXISTING_TRAEFIK" ]; then
     export TRAEFIK_NETWORK
   fi
   TRAEFIK_ARGS="$($DOCKER_CMD inspect -f '{{range .Args}}{{println .}}{{end}}' "$EXISTING_TRAEFIK" 2>/dev/null || true)"
-  if [ -z "${TRAEFIK_CERT_RESOLVER:-}" ] && [ -n "$TRAEFIK_ARGS" ]; then
-    DETECTED_RESOLVER="$(printf '%s\n' "$TRAEFIK_ARGS" | sed -nE 's/^--certificatesresolvers\.([^.=]+)\..*/\1/p' | head -n 1 || true)"
-    if [ -n "$DETECTED_RESOLVER" ]; then
+  TRAEFIK_STATIC_CFG="$($DOCKER_CMD exec "$EXISTING_TRAEFIK" sh -c 'cat /etc/traefik/traefik.yml /etc/traefik/traefik.toml /traefik.yml 2>/dev/null' 2>/dev/null || true)"
+  DETECTED_RESOLVER="$(printf '%s\n' "$TRAEFIK_ARGS" | sed -nE 's/^--certificatesresolvers\.([^.=]+)\..*/\1/p' | head -n 1 || true)"
+  if [ -z "$DETECTED_RESOLVER" ] && [ -n "$TRAEFIK_STATIC_CFG" ]; then
+    DETECTED_RESOLVER="$(printf '%s\n' "$TRAEFIK_STATIC_CFG" | awk '/certificatesResolvers:/{f=1;next} f && /^  [A-Za-z0-9_-]+:/{gsub(/[: ]/,""); print; exit}' || true)"
+  fi
+  # Jika di .env belum diset (atau terlanjur 'letsencrypt' padahal Traefik eksisting tidak punya resolver), sesuaikan otomatis
+  if [ -n "$DETECTED_RESOLVER" ]; then
+    if [ -z "${TRAEFIK_CERT_RESOLVER:-}" ]; then
       TRAEFIK_CERT_RESOLVER="$DETECTED_RESOLVER"
       set_env_var "TRAEFIK_CERT_RESOLVER" "$TRAEFIK_CERT_RESOLVER"
       export TRAEFIK_CERT_RESOLVER
+    fi
+  else
+    if [ "${TRAEFIK_CERT_RESOLVER:-}" = "letsencrypt" ]; then
+      TRAEFIK_CERT_RESOLVER=""
+      set_env_var "TRAEFIK_CERT_RESOLVER" ""
+      export TRAEFIK_CERT_RESOLVER
+    fi
+  fi
+  if [ -z "${TRAEFIK_HTTP_ENTRYPOINT:-}" ] && [ -n "$TRAEFIK_ARGS" ]; then
+    DETECTED_HTTP_EP="$(printf '%s\n' "$TRAEFIK_ARGS" | sed -nE 's/^--entrypoints\.([^.=]+)\.address=.*:80([^0-9]|$).*/\1/p' | head -n 1 || true)"
+    if [ -n "$DETECTED_HTTP_EP" ]; then
+      TRAEFIK_HTTP_ENTRYPOINT="$DETECTED_HTTP_EP"
+      set_env_var "TRAEFIK_HTTP_ENTRYPOINT" "$TRAEFIK_HTTP_ENTRYPOINT"
+      export TRAEFIK_HTTP_ENTRYPOINT
     fi
   fi
   if [ -z "${TRAEFIK_ENTRYPOINT:-}" ] && [ -n "$TRAEFIK_ARGS" ]; then
@@ -149,12 +168,14 @@ if [ -n "$EXISTING_TRAEFIK" ]; then
       export TRAEFIK_ENTRYPOINT
     fi
   fi
-  echo "      Menggunakan Docker network Traefik: ${TRAEFIK_NETWORK} (entrypoint: ${TRAEFIK_ENTRYPOINT:-websecure}, certresolver: ${TRAEFIK_CERT_RESOLVER:-letsencrypt})"
+  echo "      Network: ${TRAEFIK_NETWORK} | HTTP: ${TRAEFIK_HTTP_ENTRYPOINT:-web} | HTTPS: ${TRAEFIK_ENTRYPOINT:-websecure} | Resolver: ${TRAEFIK_CERT_RESOLVER:-tanpa-certresolver (Cloudflare/Default TLS)}"
 else
   echo "      Traefik belum ditemukan -> menginstall Traefik v3 + Auto SSL (Let's Encrypt)..."
   TRAEFIK_NETWORK="${TRAEFIK_NETWORK:-traefik}"
+  TRAEFIK_CERT_RESOLVER="${TRAEFIK_CERT_RESOLVER:-letsencrypt}"
   set_env_var "TRAEFIK_NETWORK" "$TRAEFIK_NETWORK"
-  export TRAEFIK_NETWORK
+  set_env_var "TRAEFIK_CERT_RESOLVER" "$TRAEFIK_CERT_RESOLVER"
+  export TRAEFIK_NETWORK TRAEFIK_CERT_RESOLVER
 
   if [ -z "${TRAEFIK_ACME_EMAIL:-}" ]; then
     read -r -p "Masukkan Email untuk sertifikat SSL Let's Encrypt: " TRAEFIK_ACME_EMAIL || true
@@ -232,10 +253,18 @@ if ! grep -q "^MAX_CONCURRENT_RUNS=" .env 2>/dev/null; then
   fi
 fi
 
-# 4. Pasang override Traefik & kunci port 5000 hanya di localhost (akses publik lewat HTTPS Traefik)
+# 4. Pasang override Traefik & kunci port 5000 hanya di localhost (akses publik lewat Traefik)
 echo "[4/5] Memasang docker-compose.override.yml untuk Traefik..."
 set_env_var "BIND_HOST" "127.0.0.1"
 cp docker-compose.traefik.yml docker-compose.override.yml
+if [ -n "${TRAEFIK_CERT_RESOLVER:-}" ]; then
+  awk -v r="${TRAEFIK_CERT_RESOLVER}" '
+    { print }
+    /\.tls=true"/ {
+      print "      - \"traefik.http.routers.${TRAEFIK_ROUTER_NAME:-otomasi-gform}.tls.certresolver=" r "\""
+    }
+  ' docker-compose.traefik.yml > docker-compose.override.yml
+fi
 mkdir -p data uploads foto chrome_real_session
 
 echo "[5/5] Menyiapkan & menjalankan container Otomasi GForm..."

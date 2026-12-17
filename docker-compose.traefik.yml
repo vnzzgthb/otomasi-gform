@@ -1,6 +1,6 @@
-# Override Docker Compose khusus VPS dengan Traefik Reverse Proxy (HTTPS otomatis)
-# Dipakai otomatis oleh ./install-docker-traefik.sh (disalin ke docker-compose.override.yml)
-# Atau jalankan manual: docker compose -f docker-compose.yml -f docker-compose.traefik.yml up -d --build
+# Template Override Docker Compose khusus VPS dengan Traefik Reverse Proxy
+# Mendukung Traefik dengan certresolver (Let's Encrypt) maupun Traefik di balik Cloudflare Proxy (HTTP web + HTTPS websecure)
+# Dipakai otomatis oleh ./install-docker-traefik.sh (disalin/disesuaikan ke docker-compose.override.yml)
 
 services:
   otomasi-gform:
@@ -10,10 +10,13 @@ services:
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=${TRAEFIK_NETWORK:-traefik}"
+      - "traefik.http.routers.${TRAEFIK_ROUTER_NAME:-otomasi-gform}-http.rule=Host(`${TRAEFIK_DOMAIN}`)"
+      - "traefik.http.routers.${TRAEFIK_ROUTER_NAME:-otomasi-gform}-http.entrypoints=${TRAEFIK_HTTP_ENTRYPOINT:-web}"
+      - "traefik.http.routers.${TRAEFIK_ROUTER_NAME:-otomasi-gform}-http.service=${TRAEFIK_ROUTER_NAME:-otomasi-gform}"
       - "traefik.http.routers.${TRAEFIK_ROUTER_NAME:-otomasi-gform}.rule=Host(`${TRAEFIK_DOMAIN}`)"
       - "traefik.http.routers.${TRAEFIK_ROUTER_NAME:-otomasi-gform}.entrypoints=${TRAEFIK_ENTRYPOINT:-websecure}"
       - "traefik.http.routers.${TRAEFIK_ROUTER_NAME:-otomasi-gform}.tls=true"
-      - "traefik.http.routers.${TRAEFIK_ROUTER_NAME:-otomasi-gform}.tls.certresolver=${TRAEFIK_CERT_RESOLVER:-letsencrypt}"
+      - "traefik.http.routers.${TRAEFIK_ROUTER_NAME:-otomasi-gform}.service=${TRAEFIK_ROUTER_NAME:-otomasi-gform}"
       - "traefik.http.services.${TRAEFIK_ROUTER_NAME:-otomasi-gform}.loadbalancer.server.port=5000"
 
 networks:
